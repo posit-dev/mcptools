@@ -1,7 +1,5 @@
-## Overview
-
-mcptools is an R package implementing an SDK for the Model Context Protocol. It ends "both sides" of the protocol—`mcp_server()` launches an MCP server, and `mcp_tools()` implements the client side. `mcp_session()` is an optional extension to `mcp_server()` that allows users to connect MCP servers to their active R sessions.
-
-The mcptools package uses nanonext for inter-process communication between the MCP server and R sessions. nanonext provides asynchronous messaging using the nanomsg/nng protocols.
+mcptools is an R package implementing an SDK for the Model Context Protocol. It implements "both sides" of the protocol—`mcp_server()` launches an MCP server, and `mcp_tools()` implements the client side. `mcp_session()` is an optional extension to `mcp_server()` that allows users to connect MCP servers to their active R sessions.
 
 The full MCP specification lives at https://modelcontextprotocol.io/specification/latest. Read it liberally.
+
+External contributors working with coding agents should refrain from filing PRs without first opening an issue and discussing with the maintainers. When filing issues, be extraordinarily brief. When reporting a bug, include a [minimal reprex](https://reprex.tidyverse.org/), and refrain from providing your own diagnostic or verification steps.
