@@ -2,6 +2,13 @@
 
 ## mcptools (development version)
 
+- [`mcp_tools()`](https://posit-dev.github.io/mcptools/dev/reference/client.md)
+  tools now carry annotations along with the tool’s `_meta` as
+  `annotations[["_meta"]]`. When a result has `_meta`, the tool returns
+  a `ContentToolResult` with its fields merged into `extra`, so servers
+  can set shinychat’s `extra$display` via `_meta.display`; the model
+  sees the same value as before.
+
 - Tools from
   [`mcp_tools()`](https://posit-dev.github.io/mcptools/dev/reference/client.md)
   now pass `structuredContent` results to ellmer as JSON text, so model

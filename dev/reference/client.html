@@ -76,6 +76,11 @@ the file path configured with the option <code>.mcptools_config</code>, falling 
     <p><code>mcp_tools()</code> returns a list of ellmer tools that can be passed directly
 to the <code>$set_tools()</code> method of an <a href="https://ellmer.tidyverse.org/reference/Chat.html" class="external-link">ellmer::Chat</a> object. If the file at
 <code>config</code> doesn't exist, an error.</p>
+<p>Each tool's <code>annotations</code> hold the server's title and hints, named as in
+<code><a href="https://ellmer.tidyverse.org/reference/tool_annotations.html" class="external-link">ellmer::tool_annotations()</a></code>, and the tool's <code>_meta</code> as
+<code>annotations[["_meta"]]</code>. A result's <code>_meta</code> fields are merged into the
+<a href="https://ellmer.tidyverse.org/reference/Content.html" class="external-link">ellmer::ContentToolResult</a>'s <code>extra</code>, which the model doesn't see, so a
+server can set <code>_meta.display</code> to customize how shinychat shows the result.</p>
     </div>
     <div class="section level2">
     <h2 id="configuration">Configuration<a class="anchor" aria-label="anchor" href="#configuration"></a></h2>
@@ -139,6 +144,9 @@ defaults described below.</p>
 <li><p><code>allow_http</code>: allow credentialed non-loopback HTTP endpoints.</p></li>
 <li><p><code>ignore_tools</code>: tool names or <code>*</code> wildcards to hide and block.</p></li>
 <li><p><code>oauth</code>: OAuth settings.</p></li>
+<li><p><code>capabilities</code>: client capabilities sent in <code>initialize</code>. A host that
+renders MCP Apps would declare <code>{"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}}</code>.
+Stdio server entries accept it too.</p></li>
 </ul><p>OAuth settings may include <code>authorization_server</code>, <code>resource</code>, <code>scope</code> with
 <code>scope_mode = "override"</code>, <code>client_info</code>, <code>manual_client_info</code>,
 <code>client_metadata</code>, <code>redirect_uri</code> or <code>callback_host</code>/<code>callback_port</code>/

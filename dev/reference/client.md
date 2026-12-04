@@ -33,6 +33,14 @@ to the `$set_tools()` method of an
 [ellmer::Chat](https://ellmer.tidyverse.org/reference/Chat.html) object.
 If the file at `config` doesn't exist, an error.
 
+Each tool's `annotations` hold the server's title and hints, named as in
+[`ellmer::tool_annotations()`](https://ellmer.tidyverse.org/reference/tool_annotations.html),
+and the tool's `_meta` as `annotations[["_meta"]]`. A result's `_meta`
+fields are merged into the
+[ellmer::ContentToolResult](https://ellmer.tidyverse.org/reference/Content.html)'s
+`extra`, which the model doesn't see, so a server can set
+`_meta.display` to customize how shinychat shows the result.
+
 ## Configuration
 
 mcptools uses the same .json configuration file format as Claude
@@ -105,6 +113,11 @@ Remote server entries support these fields:
 - `ignore_tools`: tool names or `*` wildcards to hide and block.
 
 - `oauth`: OAuth settings.
+
+- `capabilities`: client capabilities sent in `initialize`. A host that
+  renders MCP Apps would declare
+  `{"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}}`.
+  Stdio server entries accept it too.
 
 OAuth settings may include `authorization_server`, `resource`, `scope`
 with `scope_mode = "override"`, `client_info`, `manual_client_info`,
