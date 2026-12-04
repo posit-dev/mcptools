@@ -1,5 +1,8 @@
 # mcptools (development version)
 
+* Tools from `mcp_tools()` now pass `structuredContent` results to ellmer as
+  JSON text, so model providers receive a string (#141).
+
 # mcptools 1.0.3
 
 Fix a test that failed on CRAN M1mac machines.
