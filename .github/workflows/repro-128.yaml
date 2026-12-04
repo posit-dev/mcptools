@@ -26,7 +26,7 @@ jobs:
           use-public-rspm: true
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::pkgload, any::processx, any::ellmer, any::btw, any::mcptools
+          extra-packages: any::pkgload, any::processx, any::ellmer, btw@1.4.0, ${{ matrix.variant == 'dev' && 'any::mcptools' || 'mcptools@1.0.1' }}
       - name: Run repro
         timeout-minutes: 10
         run: Rscript .github/repro-128/client.R ${{ matrix.variant }}
