@@ -44,7 +44,8 @@ the$mcp_servers <- list()
 #' inherited from the current R process, plus any variables configured in
 #' `env`. Configured `env` variables override inherited variables with the same
 #' name. Servers that need additional environment variables should list them in
-#' `env`.
+#' `env`. By default, mcptools waits for a response for as long as a stdio
+#' server is running; set `timeout` to a number of seconds to give up sooner.
 #'
 #' For example, to configure `mcp_tools()` with GitHub's official MCP Server
 #' <https://github.com/github/github-mcp-server>, you could write the following
@@ -322,6 +323,8 @@ mcp_transport_stdio <- function(config, call = caller_env()) {
     )
   }
 
+  timeout <- mcp_config_timeout(config$timeout %||% NULL, call = call)
+
   process <- processx::process$new(
     command = Sys.which(config$command),
     args = config$args %||% character(),
@@ -333,7 +336,8 @@ mcp_transport_stdio <- function(config, call = caller_env()) {
 
   rlang::env(
     type = "stdio",
-    process = process
+    process = process,
+    timeout = timeout
   )
 }
 
@@ -1328,23 +1332,33 @@ mcp_transport_stdio_send <- function(
     return(invisible(NULL))
   }
 
-  # poll for response
-  output <- NULL
-  attempts <- 0
-  max_attempts <- 20
+  process <- transport$process
+  deadline <- Sys.time() + (transport$timeout %||% Inf)
 
-  while (length(output) == 0 && attempts < max_attempts) {
-    Sys.sleep(0.2)
-    output <- transport$process$read_output_lines()
-    attempts <- attempts + 1
+  while (Sys.time() < deadline) {
+    process$poll_io(200)
+    alive <- process$is_alive()
+    lines <- process$read_output_lines()
+
+    for (line in lines) {
+      mcp_log_json_text("FROM SERVER: ", line)
+      response <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
+      # anything else is a notification, a server request, or a stale reply
+      if (
+        is.list(response) &&
+          mcp_message_is_response(response) &&
+          mcp_jsonrpc_id_equal(response$id, message$id)
+      ) {
+        return(response)
+      }
+    }
+
+    if (length(lines) == 0 && !(alive && process$is_incomplete_output())) {
+      break
+    }
   }
 
-  if (!is.null(output) && length(output) > 0) {
-    mcp_log_json_text("FROM SERVER: ", output[1])
-    return(jsonlite::parse_json(output[1]))
-  }
-
-  log_cat_client(c("ALERT: No response received after ", attempts, " attempts"))
+  log_cat_client("ALERT: No response received")
   return(NULL)
 }
 

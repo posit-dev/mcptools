@@ -44,7 +44,8 @@ with \code{url}. Stdio MCP server processes receive an allowlisted environment
 inherited from the current R process, plus any variables configured in
 \code{env}. Configured \code{env} variables override inherited variables with the same
 name. Servers that need additional environment variables should list them in
-\code{env}.
+\code{env}. By default, mcptools waits for a response for as long as a stdio
+server is running; set \code{timeout} to a number of seconds to give up sooner.
 
 For example, to configure \code{mcp_tools()} with GitHub's official MCP Server
 \url{https://github.com/github/github-mcp-server}, you could write the following
