@@ -3,6 +3,12 @@
 * Tools from `mcp_tools()` now pass `structuredContent` results to ellmer as
   JSON text, so model providers receive a string (#141).
 
+* `mcp_tools()` now waits for stdio servers to respond for as long as they're
+  running (or for `timeout` seconds, if configured) and matches each response
+  to its request. Previously, tool calls that took longer than about 4 seconds
+  returned `NULL` and their late results were returned from the next call, and
+  notifications sent before a result were mistaken for it.
+
 # mcptools 1.0.3
 
 Fix a test that failed on CRAN M1mac machines.

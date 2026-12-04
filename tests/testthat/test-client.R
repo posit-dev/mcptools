@@ -376,3 +376,51 @@ test_that("mcp_tools() errors informatively when process exits", {
     transform = function(x) gsub(rscript_binary(), "Rscript", x, fixed = TRUE)
   )
 })
+
+test_that("stdio transport skips messages that aren't the response", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport()
+
+  response <- mcp_transport_stdio_send(
+    transport,
+    stdio_mock_request(
+      2L,
+      before = list(
+        "not json",
+        '{"jsonrpc":"2.0","method":"notifications/message","params":{}}',
+        '{"jsonrpc":"2.0","id":2,"method":"ping"}',
+        '{"jsonrpc":"2.0","id":1,"result":{"id":1}}'
+      )
+    )
+  )
+
+  expect_equal(response$result$id, 2L)
+})
+
+test_that("stdio transport waits for slow responses", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport()
+
+  response <- mcp_transport_stdio_send(
+    transport,
+    stdio_mock_request(1L, sleep = 4.5)
+  )
+
+  expect_equal(response$result$id, 1L)
+})
+
+test_that("stdio transport respects `timeout`", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport(timeout = 0.5)
+
+  expect_null(
+    mcp_transport_stdio_send(transport, stdio_mock_request(1L, sleep = 2))
+  )
+
+  # the late response to the first request isn't mistaken for the second's
+  transport$timeout <- NULL
+  expect_equal(
+    mcp_transport_stdio_send(transport, stdio_mock_request(2L))$result$id,
+    2L
+  )
+})
