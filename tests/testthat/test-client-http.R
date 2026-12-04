@@ -791,7 +791,7 @@ test_that("Streamable HTTP roundtrip carries capabilities and _meta", {
 
   result <- call_tool(text = "hi", server = "mock_apps", tool = "echo")
   expect_equal(result@value, "echo: hi")
-  expect_equal(result@extra[["_meta"]]$trace, "mock-trace")
+  expect_equal(result@extra$trace, "mock-trace")
 
   initialize <- server$requests()[[1]]$body
   expect_equal(initialize$method, "initialize")

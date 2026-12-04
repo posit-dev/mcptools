@@ -134,9 +134,9 @@ the$mcp_servers <- list()
 #'
 #' Each tool's `annotations` hold the server's title and hints, named as in
 #' [ellmer::tool_annotations()], and the tool's `_meta` as
-#' `annotations[["_meta"]]`. A result's `_meta` is returned in the
-#' [ellmer::ContentToolResult]'s `extra[["_meta"]]`, which the model doesn't
-#' see.
+#' `annotations[["_meta"]]`. A result's `_meta` fields are merged into the
+#' [ellmer::ContentToolResult]'s `extra`, which the model doesn't see, so a
+#' server can set `_meta.display` to customize how shinychat shows the result.
 #'
 #' @examples
 #' # setup
@@ -1242,15 +1242,19 @@ mcp_tool_result_as_ellmer <- function(response) {
   out <- mcp_tool_result_value(response$result)
 
   meta <- response$result[["_meta"]]
-  if (length(meta) == 0) {
+  # `_meta` must be a JSON object; ignore anything else rather than failing the call.
+  if (length(meta) == 0 || !is.list(meta) || !is_named(meta)) {
     return(out)
   }
 
-  # `_meta` is for the client. `extra` keeps it out of what the model sees.
+  # `_meta` is for the client. `extra` keeps it out of what the model sees, and
+  # merging at the top level lets servers set conventions like shinychat's
+  # `extra$display`.
   if (!inherits(out, "ellmer::ContentToolResult")) {
     out <- ellmer::ContentToolResult(value = out)
   }
-  out@extra[["_meta"]] <- meta
+  # Fields mcptools sets itself, like `content`, take precedence.
+  out@extra <- c(out@extra, meta[setdiff(names(meta), names(out@extra))])
   out
 }
 

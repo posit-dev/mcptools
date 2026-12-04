@@ -21,9 +21,9 @@ to the \verb{$set_tools()} method of an \link[ellmer:Chat]{ellmer::Chat} object.
 
 Each tool's \code{annotations} hold the server's title and hints, named as in
 \code{\link[ellmer:tool_annotations]{ellmer::tool_annotations()}}, and the tool's \verb{_meta} as
-\code{annotations[["_meta"]]}. A result's \verb{_meta} is returned in the
-\link[ellmer:ContentToolResult]{ellmer::ContentToolResult}'s \code{extra[["_meta"]]}, which the model doesn't
-see.
+\code{annotations[["_meta"]]}. A result's \verb{_meta} fields are merged into the
+\link[ellmer:ContentToolResult]{ellmer::ContentToolResult}'s \code{extra}, which the model doesn't see, so a
+server can set \verb{_meta.display} to customize how shinychat shows the result.
 }
 \description{
 These functions implement R as an MCP \emph{client}, so that ellmer chats can

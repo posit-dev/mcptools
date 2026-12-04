@@ -101,10 +101,12 @@ test_that("mcp_tools() inherits an allowlisted environment", {
 
 test_that("mcp_tools() overlays configured env on inherited env", {
   withr::local_envvar(PATH = "inherited-path")
-  config <- list(env = list(
-    PATH = "configured-path",
-    MCPTOOLS_TEST_ENVVAR = "value"
-  ))
+  config <- list(
+    env = list(
+      PATH = "configured-path",
+      MCPTOOLS_TEST_ENVVAR = "value"
+    )
+  )
 
   env <- mcp_server_env(config)
 
@@ -184,7 +186,10 @@ test_that("mixed MCP content expands in ellmer tool result turns", {
     arguments = list()
   )
 
-  result <- ellmer:::new_tool_result(request, mcp_tool_result_as_ellmer(response))
+  result <- ellmer:::new_tool_result(
+    request,
+    mcp_tool_result_as_ellmer(response)
+  )
   turn <- ellmer:::user_turn(result)
   turn <- ellmer:::turn_contents_expand(turn)
 
@@ -214,9 +219,14 @@ test_that("MCP image content serializes as image content in ellmer", {
     arguments = list()
   )
 
-  result <- ellmer:::new_tool_result(request, mcp_tool_result_as_ellmer(response))
+  result <- ellmer:::new_tool_result(
+    request,
+    mcp_tool_result_as_ellmer(response)
+  )
   turn <- ellmer:::user_turn(result)
-  provider <- ellmer::chat_openai(model = "gpt-4.1-mini-2025-04-14")$get_provider()
+  provider <- ellmer::chat_openai(
+    model = "gpt-4.1-mini-2025-04-14"
+  )$get_provider()
   json <- ellmer:::as_json(provider, turn)
   json <- to_json(json)
 
@@ -365,7 +375,34 @@ test_that("mcp_tool_result_as_ellmer keeps result _meta out of the value", {
 
   expect_s3_class(result, "ellmer::ContentToolResult")
   expect_equal(result@value, "hello")
-  expect_equal(result@extra[["_meta"]]$ui$resourceUri, "ui://mock/app")
+  expect_equal(result@extra$ui$resourceUri, "ui://mock/app")
+})
+
+test_that("result _meta can drive shinychat's extra$display", {
+  response <- list(
+    result = list(
+      content = list(list(
+        type = "image",
+        data = "abc",
+        mimeType = "image/png"
+      )),
+      `_meta` = list(display = list(open = TRUE))
+    )
+  )
+
+  result <- mcp_tool_result_as_ellmer(response)
+
+  expect_s3_class(result@value, "ellmer::ContentImageInline")
+  expect_equal(result@extra, list(display = list(open = TRUE)))
+})
+
+test_that("result _meta that isn't a JSON object is ignored", {
+  content <- list(list(type = "text", text = "hello"))
+
+  for (meta in list(named_list(), "oops", list("a", "b"))) {
+    response <- list(result = list(content = content, `_meta` = meta))
+    expect_equal(mcp_tool_result_as_ellmer(response), "hello")
+  }
 })
 
 test_that("mcp_tool_result_as_ellmer keeps _meta alongside structuredContent", {
@@ -373,15 +410,16 @@ test_that("mcp_tool_result_as_ellmer keeps _meta alongside structuredContent", {
     result = list(
       content = list(list(type = "text", text = "2 rows")),
       structuredContent = list(rows = 2L),
-      `_meta` = list(trace = "t-1")
+      `_meta` = list(trace = "t-1", content = list(a = 1))
     )
   )
 
   result <- mcp_tool_result_as_ellmer(response)
 
   expect_equal(result@value, list(rows = 2L))
+  expect_length(result@extra$content, 1)
   expect_s3_class(result@extra$content[[1]], "ellmer::ContentText")
-  expect_equal(result@extra[["_meta"]], list(trace = "t-1"))
+  expect_equal(result@extra$trace, "t-1")
 })
 
 test_that("mcp_tool_result_as_ellmer keeps _meta on error results", {
@@ -396,7 +434,7 @@ test_that("mcp_tool_result_as_ellmer keeps _meta on error results", {
   result <- mcp_tool_result_as_ellmer(response)
 
   expect_equal(result@error, "bad input")
-  expect_equal(result@extra[["_meta"]], list(trace = "t-2"))
+  expect_equal(result@extra, list(trace = "t-2"))
 })
 
 test_that("mixed MCP content with _meta expands like content without it", {
