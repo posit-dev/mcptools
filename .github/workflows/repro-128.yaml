@@ -1,0 +1,32 @@
+on:
+  push:
+    branches: [windows-128]
+  workflow_dispatch:
+
+name: repro-128
+
+permissions: read-all
+
+jobs:
+  repro:
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.os }} (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        variant: [dev, cran, btw]
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: r-lib/actions/setup-pandoc@v2
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::pkgload, any::processx, any::ellmer, any::btw, any::mcptools
+      - name: Run repro
+        timeout-minutes: 10
+        run: Rscript .github/repro-128/client.R ${{ matrix.variant }}
