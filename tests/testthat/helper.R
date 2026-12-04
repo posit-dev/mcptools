@@ -140,3 +140,17 @@ streamable_http_mock_server_requests <- function(log_file) {
   lines <- readLines(log_file, warn = FALSE)
   lapply(lines, jsonlite::parse_json, simplifyVector = FALSE)
 }
+
+local_stdio_mock_transport <- function(timeout = NULL, env = parent.frame()) {
+  transport <- mcp_transport_stdio(list(
+    command = rscript_binary(),
+    args = c("--vanilla", test_path("fixtures", "stdio-mock-server.R")),
+    timeout = timeout
+  ))
+  withr::defer(mcp_transport_stdio_close(transport), envir = env)
+  transport
+}
+
+stdio_mock_request <- function(id, ...) {
+  list(jsonrpc = "2.0", id = id, method = "test", params = list(...))
+}

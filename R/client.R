@@ -360,6 +360,8 @@ mcp_transport_stdio <- function(config, call = caller_env()) {
     )
   }
 
+  timeout <- mcp_config_timeout(config$timeout %||% NULL, call = call)
+
   process <- processx::process$new(
     command = Sys.which(config$command),
     args = config$args %||% character(),
@@ -371,7 +373,8 @@ mcp_transport_stdio <- function(config, call = caller_env()) {
 
   rlang::env(
     type = "stdio",
-    process = process
+    process = process,
+    timeout = timeout
   )
 }
 
@@ -1272,12 +1275,15 @@ mcp_tool_result_value <- function(result) {
   }
 
   if (!is.null(result$structuredContent)) {
+    # ellmer doesn't serialize lists inside a `ContentToolResult`, and warns
+    # when it serializes bare ones.
+    structured <- to_json(result$structuredContent)
     if (length(content) == 0) {
-      return(result$structuredContent)
+      return(structured)
     }
 
     return(ellmer::ContentToolResult(
-      value = result$structuredContent,
+      value = structured,
       extra = list(content = content)
     ))
   }
@@ -1434,23 +1440,33 @@ mcp_transport_stdio_send <- function(
     return(invisible(NULL))
   }
 
-  # poll for response
-  output <- NULL
-  attempts <- 0
-  max_attempts <- 20
+  process <- transport$process
+  deadline <- Sys.time() + (transport$timeout %||% Inf)
 
-  while (length(output) == 0 && attempts < max_attempts) {
-    Sys.sleep(0.2)
-    output <- transport$process$read_output_lines()
-    attempts <- attempts + 1
+  while (Sys.time() < deadline) {
+    process$poll_io(200)
+    alive <- process$is_alive()
+    lines <- process$read_output_lines()
+
+    for (line in lines) {
+      mcp_log_json_text("FROM SERVER: ", line)
+      response <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
+      # anything else is a notification, a server request, or a stale reply
+      if (
+        is.list(response) &&
+          mcp_message_is_response(response) &&
+          mcp_jsonrpc_id_equal(response$id, message$id)
+      ) {
+        return(response)
+      }
+    }
+
+    if (length(lines) == 0 && !(alive && process$is_incomplete_output())) {
+      break
+    }
   }
 
-  if (!is.null(output) && length(output) > 0) {
-    mcp_log_json_text("FROM SERVER: ", output[1])
-    return(jsonlite::parse_json(output[1]))
-  }
-
-  log_cat_client(c("ALERT: No response received after ", attempts, " attempts"))
+  log_cat_client("ALERT: No response received")
   return(NULL)
 }
 

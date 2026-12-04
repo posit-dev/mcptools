@@ -320,6 +320,22 @@ test_that("mcp_tool_result_as_ellmer handles tool errors", {
   expect_equal(result@error, "bad input")
 })
 
+test_that("mcp_tool_result_as_ellmer serializes structuredContent to JSON", {
+  structured <- list(rows = 2L, cols = list("a"))
+  text <- list(list(type = "text", text = "2 rows"))
+
+  bare <- mcp_tool_result_as_ellmer(list(
+    result = list(content = list(), structuredContent = structured)
+  ))
+  wrapped <- mcp_tool_result_as_ellmer(list(
+    result = list(content = text, structuredContent = structured)
+  ))
+
+  expect_equal(as.character(bare), '{"rows":2,"cols":["a"]}')
+  expect_equal(wrapped@value, bare)
+  expect_s3_class(wrapped@extra$content[[1]], "ellmer::ContentText")
+})
+
 test_that("initialize server error messages are surfaced literally, never evaluated", {
   withr::local_envvar(MCPTOOLS_INJECTION_CANARY = NA)
   payload <- "{Sys.setenv(MCPTOOLS_INJECTION_CANARY = 'pwned')}"
@@ -416,7 +432,7 @@ test_that("mcp_tool_result_as_ellmer keeps _meta alongside structuredContent", {
 
   result <- mcp_tool_result_as_ellmer(response)
 
-  expect_equal(result@value, list(rows = 2L))
+  expect_equal(as.character(result@value), '{"rows":2}')
   expect_length(result@extra$content, 1)
   expect_s3_class(result@extra$content[[1]], "ellmer::ContentText")
   expect_equal(result@extra$trace, "t-1")
@@ -538,4 +554,52 @@ test_that("config capabilities keep one-element arrays", {
 
 test_that("config capabilities must be an object", {
   expect_snapshot(mcp_config_capabilities(list("a", "b")), error = TRUE)
+})
+
+test_that("stdio transport skips messages that aren't the response", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport()
+
+  response <- mcp_transport_stdio_send(
+    transport,
+    stdio_mock_request(
+      2L,
+      before = list(
+        "not json",
+        '{"jsonrpc":"2.0","method":"notifications/message","params":{}}',
+        '{"jsonrpc":"2.0","id":2,"method":"ping"}',
+        '{"jsonrpc":"2.0","id":1,"result":{"id":1}}'
+      )
+    )
+  )
+
+  expect_equal(response$result$id, 2L)
+})
+
+test_that("stdio transport waits for slow responses", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport()
+
+  response <- mcp_transport_stdio_send(
+    transport,
+    stdio_mock_request(1L, sleep = 4.5)
+  )
+
+  expect_equal(response$result$id, 1L)
+})
+
+test_that("stdio transport respects `timeout`", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport(timeout = 0.5)
+
+  expect_null(
+    mcp_transport_stdio_send(transport, stdio_mock_request(1L, sleep = 2))
+  )
+
+  # the late response to the first request isn't mistaken for the second's
+  transport$timeout <- NULL
+  expect_equal(
+    mcp_transport_stdio_send(transport, stdio_mock_request(2L))$result$id,
+    2L
+  )
 })
