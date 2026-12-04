@@ -101,10 +101,12 @@ test_that("mcp_tools() inherits an allowlisted environment", {
 
 test_that("mcp_tools() overlays configured env on inherited env", {
   withr::local_envvar(PATH = "inherited-path")
-  config <- list(env = list(
-    PATH = "configured-path",
-    MCPTOOLS_TEST_ENVVAR = "value"
-  ))
+  config <- list(
+    env = list(
+      PATH = "configured-path",
+      MCPTOOLS_TEST_ENVVAR = "value"
+    )
+  )
 
   env <- mcp_server_env(config)
 
@@ -184,7 +186,10 @@ test_that("mixed MCP content expands in ellmer tool result turns", {
     arguments = list()
   )
 
-  result <- ellmer:::new_tool_result(request, mcp_tool_result_as_ellmer(response))
+  result <- ellmer:::new_tool_result(
+    request,
+    mcp_tool_result_as_ellmer(response)
+  )
   turn <- ellmer:::user_turn(result)
   turn <- ellmer:::turn_contents_expand(turn)
 
@@ -214,9 +219,14 @@ test_that("MCP image content serializes as image content in ellmer", {
     arguments = list()
   )
 
-  result <- ellmer:::new_tool_result(request, mcp_tool_result_as_ellmer(response))
+  result <- ellmer:::new_tool_result(
+    request,
+    mcp_tool_result_as_ellmer(response)
+  )
   turn <- ellmer:::user_turn(result)
-  provider <- ellmer::chat_openai(model = "gpt-4.1-mini-2025-04-14")$get_provider()
+  provider <- ellmer::chat_openai(
+    model = "gpt-4.1-mini-2025-04-14"
+  )$get_provider()
   json <- ellmer:::as_json(provider, turn)
   json <- to_json(json)
 
@@ -308,6 +318,22 @@ test_that("mcp_tool_result_as_ellmer handles tool errors", {
 
   expect_s3_class(result, "ellmer::ContentToolResult")
   expect_equal(result@error, "bad input")
+})
+
+test_that("mcp_tool_result_as_ellmer serializes structuredContent to JSON", {
+  structured <- list(rows = 2L, cols = list("a"))
+  text <- list(list(type = "text", text = "2 rows"))
+
+  bare <- mcp_tool_result_as_ellmer(list(
+    result = list(content = list(), structuredContent = structured)
+  ))
+  wrapped <- mcp_tool_result_as_ellmer(list(
+    result = list(content = text, structuredContent = structured)
+  ))
+
+  expect_equal(as.character(bare), '{"rows":2,"cols":["a"]}')
+  expect_equal(wrapped@value, bare)
+  expect_s3_class(wrapped@extra$content[[1]], "ellmer::ContentText")
 })
 
 test_that("initialize server error messages are surfaced literally, never evaluated", {

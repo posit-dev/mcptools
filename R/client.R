@@ -1169,12 +1169,15 @@ mcp_tool_result_as_ellmer <- function(response) {
   }
 
   if (!is.null(result$structuredContent)) {
+    # ellmer doesn't serialize lists inside a `ContentToolResult`, and warns
+    # when it serializes bare ones.
+    structured <- to_json(result$structuredContent)
     if (length(content) == 0) {
-      return(result$structuredContent)
+      return(structured)
     }
 
     return(ellmer::ContentToolResult(
-      value = result$structuredContent,
+      value = structured,
       extra = list(content = content)
     ))
   }
