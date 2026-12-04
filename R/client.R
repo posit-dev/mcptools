@@ -44,8 +44,7 @@ the$mcp_servers <- list()
 #' inherited from the current R process, plus any variables configured in
 #' `env`. Configured `env` variables override inherited variables with the same
 #' name. Servers that need additional environment variables should list them in
-#' `env`. By default, mcptools waits for a response for as long as a stdio
-#' server is running; set `timeout` to a number of seconds to give up sooner.
+#' `env`.
 #'
 #' For example, to configure `mcp_tools()` with GitHub's official MCP Server
 #' <https://github.com/github/github-mcp-server>, you could write the following
