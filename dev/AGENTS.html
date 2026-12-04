@@ -35,12 +35,11 @@
       <small class="dont-index">Source: <a href="https://github.com/posit-dev/mcptools/blob/main/AGENTS.md" class="external-link"><code>AGENTS.md</code></a></small>
     </div>
 
-<div class="section level2">
-<h2 id="overview">Overview<a class="anchor" aria-label="anchor" href="#overview"></a></h2>
-<p>mcptools is an R package implementing an SDK for the Model Context Protocol. It ends “both sides” of the protocol—<code><a href="reference/server.html">mcp_server()</a></code> launches an MCP server, and <code><a href="reference/client.html">mcp_tools()</a></code> implements the client side. <code><a href="reference/server.html">mcp_session()</a></code> is an optional extension to <code><a href="reference/server.html">mcp_server()</a></code> that allows users to connect MCP servers to their active R sessions.</p>
-<p>The mcptools package uses nanonext for inter-process communication between the MCP server and R sessions. nanonext provides asynchronous messaging using the nanomsg/nng protocols.</p>
+
+<p>mcptools is an R package implementing an SDK for the Model Context Protocol. It implements “both sides” of the protocol—<code><a href="reference/server.html">mcp_server()</a></code> launches an MCP server, and <code><a href="reference/client.html">mcp_tools()</a></code> implements the client side. <code><a href="reference/server.html">mcp_session()</a></code> is an optional extension to <code><a href="reference/server.html">mcp_server()</a></code> that allows users to connect MCP servers to their active R sessions.</p>
 <p>The full MCP specification lives at <a href="https://modelcontextprotocol.io/specification/latest" class="external-link uri">https://modelcontextprotocol.io/specification/latest</a>. Read it liberally.</p>
-</div>
+<p>External contributors working with coding agents should refrain from filing PRs without first opening an issue and discussing with the maintainers. When filing issues, be extraordinarily brief. When reporting a bug, include a <a href="https://reprex.tidyverse.org/" class="external-link">minimal reprex</a>, and refrain from providing your own diagnostic or verification steps.</p>
+
 
   </main></div>
 
