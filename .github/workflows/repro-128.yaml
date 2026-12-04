@@ -26,7 +26,15 @@ jobs:
           use-public-rspm: true
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::pkgload, any::processx, any::ellmer, btw@1.4.0, ${{ matrix.variant == 'dev' && 'any::mcptools' || 'mcptools@1.0.1' }}
-      - name: Run repro
-        timeout-minutes: 10
+          extra-packages: any::pkgload, any::processx, any::ellmer, any::btw, ${{ matrix.variant == 'cran' && 'mcptools@1.0.1' || 'any::mcptools' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save cross-spawn@7
+      - name: Run repro (processx client)
+        timeout-minutes: 5
         run: Rscript .github/repro-128/client.R ${{ matrix.variant }}
+      - name: Run repro (MetaMCP-style client)
+        if: always()
+        timeout-minutes: 5
+        run: node .github/repro-128/metamcp-client.mjs ${{ matrix.variant }}

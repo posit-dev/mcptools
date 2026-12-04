@@ -33,5 +33,5 @@ if (variant == "btw") {
   send(5, "tools/call", list(name = "child_proc", arguments = empty))
 }
 p$kill()
-cat("---- server stderr:\n", p$read_all_error(), "\n")
+cat("---- server stderr:\n", tryCatch(p$read_error(), error = function(e) ""), "\n")
 if (failures > 0) quit(status = 1)
