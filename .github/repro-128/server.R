@@ -1,9 +1,12 @@
+trace <- function(...) if (nzchar(Sys.getenv("REPRO_TRACE"))) cat(..., "\n", file = Sys.getenv("REPRO_TRACE"), append = TRUE)
+trace("R started; Rscript pid", Sys.getpid())
 variant <- commandArgs(trailingOnly = TRUE)[1]
 if (variant == "dev") {
   pkgload::load_all(".", quiet = TRUE)
 } else {
   library(mcptools)
 }
+trace("loaded mcptools", format(packageVersion("mcptools")))
 writeLines(paste("mcptools", packageVersion("mcptools"), "nanonext", packageVersion("nanonext")), stderr())
 
 if (variant == "btw") {

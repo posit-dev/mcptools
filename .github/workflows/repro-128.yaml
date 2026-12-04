@@ -36,5 +36,13 @@ jobs:
         run: Rscript .github/repro-128/client.R ${{ matrix.variant }}
       - name: Run repro (MetaMCP-style client)
         if: always()
-        timeout-minutes: 5
-        run: node .github/repro-128/metamcp-client.mjs ${{ matrix.variant }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          status=0
+          for detached in true false; do
+            for envmode in minimal full; do
+              REPRO_DETACHED=$detached REPRO_ENV=$envmode node .github/repro-128/metamcp-client.mjs ${{ matrix.variant }} || status=1
+            done
+          done
+          exit $status
