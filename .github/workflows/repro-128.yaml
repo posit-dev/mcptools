@@ -31,6 +31,9 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-save cross-spawn@7
+      - name: Detached probe
+        if: matrix.variant == 'dev'
+        run: node .github/repro-128/detached-probe.mjs
       - name: Run repro (processx client)
         timeout-minutes: 5
         run: Rscript .github/repro-128/client.R ${{ matrix.variant }}
