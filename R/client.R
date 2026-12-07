@@ -829,22 +829,20 @@ mcp_config_capabilities <- function(capabilities, call = caller_env()) {
 # means servers supporting both releases are spoken to with the newer one.
 mcp_transport_connect <- function(transport, call = caller_env()) {
   version <- latest_modern_protocol_version
-  response <- mcp_transport_discover(transport, version, call = call)
 
-  supported <- mcp_unsupported_version_list(response)
-  common <- intersect(modern_protocol_versions, supported)
-  if (length(common) > 0) {
-    version <- common[[length(common)]]
+  # A second attempt happens only when an unsupported-version error names a
+  # modern version both sides support.
+  for (attempt in 1:2) {
     response <- mcp_transport_discover(transport, version, call = call)
+
     supported <- mcp_unsupported_version_list(response)
-  }
+    retry <- mcp_newest_modern_version(supported)
+    if (!is.null(retry) && attempt == 1) {
+      version <- retry
+      next
+    }
 
-  if (is.list(response$result) && !is.null(response$result$supportedVersions)) {
-    return(mcp_transport_store_discover(transport, response, version))
-  }
-
-  if (!is.null(supported)) {
-    if (!any(supported %in% legacy_protocol_versions)) {
+    if (!is.null(supported) && !any(supported %in% legacy_protocol_versions)) {
       cli::cli_abort(
         c(
           "The MCP server doesn't support any protocol version mcptools supports.",
@@ -854,11 +852,46 @@ mcp_transport_connect <- function(transport, call = caller_env()) {
         call = call
       )
     }
-  } else if (mcp_is_modern_error(response)) {
-    mcp_abort_jsonrpc_error(response$error, call = call)
+    if (is.null(supported) && mcp_is_modern_error(response)) {
+      mcp_abort_jsonrpc_error(response$error, call = call)
+    }
+
+    # Some servers answer `server/discover` but list only legacy versions.
+    discovered <- mcp_newest_modern_version(response$result$supportedVersions)
+    if (!is.null(discovered)) {
+      return(mcp_transport_store_discover(transport, response, discovered))
+    }
+
+    response <- mcp_transport_request(
+      transport,
+      mcp_request_initialize(
+        id = mcp_next_id(transport),
+        capabilities = transport$capabilities %||% named_list()
+      ),
+      call = call
+    )
+
+    # A slow-starting modern server can answer the probe after it timed out,
+    # and then reject the handshake.
+    retry <- mcp_newest_modern_version(mcp_unsupported_version_list(response))
+    if (!is.null(retry) && attempt == 1) {
+      version <- retry
+      next
+    }
+
+    mcp_transport_store_initialize(transport, response, call = call)
+    mcp_transport_notify(transport, mcp_request_initialized(), call = call)
+    return(invisible(transport))
+  }
+}
+
+mcp_newest_modern_version <- function(versions) {
+  common <- intersect(modern_protocol_versions, unlist(versions))
+  if (length(common) == 0) {
+    return(NULL)
   }
 
-  mcp_transport_handshake(transport, call = call)
+  common[[length(common)]]
 }
 
 # Returns the reply to `server/discover`, or `NULL` when the server's reply
@@ -907,21 +940,6 @@ mcp_transport_store_discover <- function(transport, response, version) {
     capabilities = result$capabilities,
     instructions = result$instructions
   )
-
-  invisible(transport)
-}
-
-mcp_transport_handshake <- function(transport, call = caller_env()) {
-  response <- mcp_transport_request(
-    transport,
-    mcp_request_initialize(
-      id = mcp_next_id(transport),
-      capabilities = transport$capabilities %||% named_list()
-    ),
-    call = call
-  )
-  mcp_transport_store_initialize(transport, response, call = call)
-  mcp_transport_notify(transport, mcp_request_initialized(), call = call)
 
   invisible(transport)
 }

@@ -265,13 +265,13 @@ unsupported_version_response <- function(req, message, supported) {
   )
 }
 
-# Mocks an HTTP server on the 2026-07-28 release. `on_discover` and `on_call`
-# can return a response to replace the default one. Returns an environment
-# whose `requests` records each request's headers and body.
+# Mocks an HTTP server on the 2026-07-28 release. `handlers` maps methods to
+# functions of `req` and `message` that can return a response to replace the
+# default one. Returns an environment whose `requests` records each request's
+# headers and body.
 local_modern_http_mock <- function(
   tools = NULL,
-  on_discover = NULL,
-  on_call = NULL,
+  handlers = list(),
   env = parent.frame()
 ) {
   seen <- new.env(parent = emptyenv())
@@ -302,13 +302,9 @@ local_modern_http_mock <- function(
         body = message
       )
 
-      custom <- switch(
-        message$method,
-        "server/discover" = on_discover,
-        "tools/call" = on_call
-      )
-      if (!is.null(custom)) {
-        resp <- custom(req, message)
+      handler <- handlers[[message$method %||% ""]]
+      if (!is.null(handler)) {
+        resp <- handler(req, message)
         if (!is.null(resp)) {
           return(resp)
         }

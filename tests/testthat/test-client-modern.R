@@ -80,7 +80,12 @@ test_that("the handshake still works with mcp_server()", {
   ))
   withr::defer(mcp_transport_stdio_close(transport))
 
-  mcp_transport_handshake(transport)
+  initialize <- mcp_transport_request(
+    transport,
+    mcp_request_initialize(id = mcp_next_id(transport))
+  )
+  mcp_transport_store_initialize(transport, initialize)
+  mcp_transport_notify(transport, mcp_request_initialized())
   response <- mcp_request(
     transport,
     "tools/call",
@@ -294,7 +299,7 @@ test_that("tools mirror `x-mcp-header` arguments into headers", {
 
 test_that("modern HTTP errors show the server's message", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
-  local_modern_http_mock(on_call = function(req, message) {
+  header_mismatch <- function(req, message) {
     mock_json_response(
       req,
       jsonrpc_response(
@@ -303,7 +308,8 @@ test_that("modern HTTP errors show the server's message", {
       ),
       status = 400L
     )
-  })
+  }
+  local_modern_http_mock(handlers = list("tools/call" = header_mismatch))
   mcp_transport_connect(transport)
 
   response <- mcp_request(transport, "tools/call", list(name = "echo"))
@@ -314,7 +320,7 @@ test_that("modern HTTP errors show the server's message", {
 test_that("a modern server's unsupported-version error triggers a retry", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
   discovers <- 0L
-  local_modern_http_mock(on_discover = function(req, message) {
+  discover <- function(req, message) {
     discovers <<- discovers + 1L
     if (discovers > 1L) {
       return(NULL)
@@ -324,7 +330,8 @@ test_that("a modern server's unsupported-version error triggers a retry", {
       message,
       c(latest_modern_protocol_version, "2025-11-25")
     )
-  })
+  }
+  local_modern_http_mock(handlers = list("server/discover" = discover))
 
   mcp_transport_connect(transport)
 
@@ -334,9 +341,10 @@ test_that("a modern server's unsupported-version error triggers a retry", {
 
 test_that("unsupported-version errors fall back to a shared older version", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
-  local_modern_http_mock(on_discover = function(req, message) {
+  discover <- function(req, message) {
     unsupported_version_response(req, message, c("2099-01-01", "2025-11-25"))
-  })
+  }
+  local_modern_http_mock(handlers = list("server/discover" = discover))
 
   mcp_transport_connect(transport)
 
@@ -345,11 +353,61 @@ test_that("unsupported-version errors fall back to a shared older version", {
 
 test_that("unsupported-version errors with no shared version name both lists", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
-  local_modern_http_mock(on_discover = function(req, message) {
+  discover <- function(req, message) {
     unsupported_version_response(req, message, "2099-01-01")
-  })
+  }
+  local_modern_http_mock(handlers = list("server/discover" = discover))
 
   expect_snapshot(mcp_transport_connect(transport), error = TRUE)
+})
+
+test_that("discover results listing only older versions fall back", {
+  transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
+  discover <- function(req, message) {
+    mock_json_response(
+      req,
+      jsonrpc_response(
+        message$id,
+        result = list(
+          supportedVersions = list("2025-11-25"),
+          capabilities = named_list()
+        )
+      )
+    )
+  }
+  local_modern_http_mock(handlers = list("server/discover" = discover))
+
+  mcp_transport_connect(transport)
+
+  expect_equal(transport$protocol_version, "2025-11-25")
+})
+
+test_that("an unsupported-version reply to the handshake triggers a new probe", {
+  transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
+  discovers <- 0L
+  # the first probe gets no usable reply, as when a slow server misses it
+  discover <- function(req, message) {
+    discovers <<- discovers + 1L
+    if (discovers == 1L) {
+      return(httr2::response(status_code = 400L, url = req$url, method = req$method))
+    }
+    NULL
+  }
+  initialize <- function(req, message) {
+    unsupported_version_response(req, message, latest_modern_protocol_version)
+  }
+  seen <- local_modern_http_mock(handlers = list(
+    "server/discover" = discover,
+    "initialize" = initialize
+  ))
+
+  mcp_transport_connect(transport)
+
+  expect_equal(transport$protocol_version, latest_modern_protocol_version)
+  expect_equal(
+    vapply(seen$requests, function(r) r$body$method, character(1)),
+    c("server/discover", "initialize", "server/discover")
+  )
 })
 
 test_that("results that need input or have unknown types are errors", {
