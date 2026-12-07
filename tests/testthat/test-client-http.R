@@ -448,7 +448,13 @@ test_that("mcp_tools() supports Streamable HTTP JSON responses", {
   )
   expect_equal(
     seen$methods,
-    c("initialize", "notifications/initialized", "tools/list", "tools/call")
+    c(
+      "server/discover",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+      "tools/call"
+    )
   )
 })
 
@@ -466,7 +472,10 @@ test_that("Streamable HTTP JSON responses must match the request id", {
   })
 
   expect_error(
-    mcp_transport_request(transport, mcp_request_tools_list(id = 2L)),
+    mcp_transport_request(
+      transport,
+      list(jsonrpc = "2.0", id = 2L, method = "tools/list")
+    ),
     "unexpected request id"
   )
 })
@@ -497,11 +506,11 @@ test_that("tools/list pagination is capped and warns referencing the envvar", {
   })
 
   expect_warning(
-    result <- mcp_request_tools_list_all(transport, id = 2L),
+    result <- mcp_request_tools_list_all(transport),
     "MCPTOOLS_TOOLS_LIST_MAX_PAGES"
   )
   expect_equal(pages, 3L)
-  expect_length(result$response$result$tools, 3L)
+  expect_length(result, 3L)
 })
 
 test_that("tools/list server error messages are surfaced literally, never evaluated", {
@@ -525,7 +534,7 @@ test_that("tools/list server error messages are surfaced literally, never evalua
     )
   })
 
-  err <- expect_error(mcp_request_tools_list_all(transport, id = 2L))
+  err <- expect_error(mcp_request_tools_list_all(transport))
 
   expect_identical(Sys.getenv("MCPTOOLS_INJECTION_CANARY"), "")
   expect_match(conditionMessage(err), "{Sys.setenv", fixed = TRUE)
@@ -582,7 +591,10 @@ test_that("HTTP requests transparently reinitialize after a session 404", {
     )
   })
 
-  response <- mcp_transport_request(transport, mcp_request_tools_list(id = 2L))
+  response <- mcp_transport_request(
+    transport,
+    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
+  )
 
   expect_false(is.null(response$result))
   expect_equal(transport$session_id, "new-session")
@@ -604,7 +616,11 @@ test_that("reinitializing after a session 404 declares the same capabilities", {
   httr2::local_mocked_responses(function(req) {
     message <- req$body$data
     if (identical(req$headers$`MCP-Session-Id`, "old-session")) {
-      return(httr2::response(status_code = 404L, url = req$url, method = req$method))
+      return(httr2::response(
+        status_code = 404L,
+        url = req$url,
+        method = req$method
+      ))
     }
     if (identical(message$method, "initialize")) {
       initialize_params <<- message$params
@@ -630,7 +646,10 @@ test_that("reinitializing after a session 404 declares the same capabilities", {
     )
   })
 
-  mcp_transport_request(transport, mcp_request_tools_list(id = 2L))
+  mcp_transport_request(
+    transport,
+    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
+  )
 
   expect_named(
     initialize_params$capabilities$extensions,
@@ -674,7 +693,10 @@ test_that("HTTP requests surface a session-expired error when reinit can't recov
   })
 
   expect_error(
-    mcp_transport_request(transport, mcp_request_tools_list(id = 2L)),
+    mcp_transport_request(
+      transport,
+      list(jsonrpc = "2.0", id = 2L, method = "tools/list")
+    ),
     class = "mcptools_http_session_expired"
   )
   expect_null(transport$session_id)
@@ -697,7 +719,10 @@ test_that("Streamable HTTP serializes response-bearing requests", {
     )
   })
 
-  mcp_transport_request(transport, mcp_request_tools_list(id = 2L))
+  mcp_transport_request(
+    transport,
+    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
+  )
   expect_false(transport$http_request_active)
 })
 
@@ -710,7 +735,7 @@ test_that("the active request guard is released after errors", {
 
   expect_error(mcp_transport_request(
     transport,
-    mcp_request_tools_list(id = 2L)
+    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
   ))
   expect_false(transport$http_request_active)
 })
@@ -752,10 +777,22 @@ test_that("Streamable HTTP mock server supports JSON responses and cleanup", {
 
   expect_equal(
     methods,
-    c("initialize", "notifications/initialized", "tools/list", "tools/call")
+    c(
+      "server/discover",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+      "tools/call"
+    )
   )
-  expect_null(posts[[1]]$headers$session_id)
-  expect_equal(posts[[3]]$headers$session_id, "session-1")
+  # the rejected probe leaves no version behind for the handshake
+  expect_equal(
+    posts[[1]]$headers$protocol_version,
+    latest_modern_protocol_version
+  )
+  expect_null(posts[[2]]$headers$protocol_version)
+  expect_null(posts[[2]]$headers$session_id)
+  expect_equal(posts[[4]]$headers$session_id, "session-1")
   expect_true(any(vapply(
     requests,
     function(request) identical(request$method, "DELETE"),
@@ -793,7 +830,7 @@ test_that("Streamable HTTP roundtrip carries capabilities and _meta", {
   expect_equal(result@value, "echo: hi")
   expect_equal(result@extra$trace, "mock-trace")
 
-  initialize <- server$requests()[[1]]$body
+  initialize <- server$requests()[[2]]$body
   expect_equal(initialize$method, "initialize")
   expect_equal(
     initialize$params$capabilities$extensions$`io.modelcontextprotocol/ui`$mimeTypes,
@@ -811,13 +848,10 @@ test_that("Streamable HTTP mock server supports POST SSE", {
   mcp_transport_store_initialize(transport, response)
   mcp_transport_notify(transport, mcp_request_initialized())
 
-  result <- mcp_transport_request(
+  result <- mcp_request(
     transport,
-    mcp_request_tool_call(
-      id = 2L,
-      tool = "echo",
-      arguments = list(text = "from sse")
-    )
+    "tools/call",
+    list(name = "echo", arguments = list(text = "from sse"))
   )
 
   expect_equal(result$result$content[[1]]$text, "echo: from sse")

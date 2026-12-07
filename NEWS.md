@@ -1,5 +1,11 @@
 # mcptools (development version)
 
+* `mcp_tools()` and `mcp_server()` support the 2026-07-28 MCP release
+  alongside earlier ones (#123). `mcp_tools()` first asks each server which
+  release it speaks with `server/discover` and falls back to the `initialize`
+  handshake for servers that predate it. `mcp_server()` answers requests from
+  either kind of client, and advertises only the tools capability.
+
 * `mcp_tools()` tools now carry annotations along with the
   tool's `_meta` as `annotations[["_meta"]]`. When a result has `_meta`, the
   tool returns a `ContentToolResult` with its fields merged into `extra`, so

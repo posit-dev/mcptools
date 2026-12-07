@@ -81,8 +81,9 @@ in that file:
 
 For remote Streamable HTTP MCP servers, configure a server with \code{url}.
 Static headers can be supplied with \code{headers}; protocol-owned headers such
-as \code{Accept}, \code{Content-Type}, \code{MCP-Session-Id}, and \code{MCP-Protocol-Version}
-are managed by mcptools and cannot be configured manually. Remote endpoints
+as \code{Accept}, \code{Content-Type}, \code{MCP-Session-Id}, \code{MCP-Protocol-Version},
+\code{Mcp-Method}, \code{Mcp-Name}, and \verb{Mcp-Param-*} are managed by mcptools and
+cannot be configured manually. Remote endpoints
 must use HTTPS; HTTP is allowed only for loopback development servers or for
 explicit unsafe opt-out with \code{allow_http}.
 
@@ -101,7 +102,8 @@ Remote server entries support these fields:
 \item \code{allow_http}: allow credentialed non-loopback HTTP endpoints.
 \item \code{ignore_tools}: tool names or \code{*} wildcards to hide and block.
 \item \code{oauth}: OAuth settings.
-\item \code{capabilities}: client capabilities sent in \code{initialize}. A host that
+\item \code{capabilities}: client capabilities sent in \code{initialize}, or with each
+request to servers on the 2026-07-28 MCP release. A host that
 renders MCP Apps would declare \verb{\{"extensions": \{"io.modelcontextprotocol/ui": \{"mimeTypes": ["text/html;profile=mcp-app"]\}\}\}}.
 Stdio server entries accept it too.
 }

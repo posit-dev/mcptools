@@ -154,3 +154,198 @@ local_stdio_mock_transport <- function(timeout = NULL, env = parent.frame()) {
 stdio_mock_request <- function(id, ...) {
   list(jsonrpc = "2.0", id = id, method = "test", params = list(...))
 }
+
+# An R expression that loads mcptools in a subprocess: the source under
+# `devtools::test()`, or the installed package under `R CMD check`.
+mcptools_load_expr <- function() {
+  pkg_path <- find.package("mcptools")
+  if (file.exists(file.path(pkg_path, "Meta", "package.rds"))) {
+    return("library(mcptools)")
+  }
+
+  sprintf("pkgload::load_all(%s, quiet = TRUE)", shQuote(pkg_path))
+}
+
+local_echo_tools_file <- function(env = parent.frame()) {
+  tool_file <- withr::local_tempfile(fileext = ".R", .local_envir = env)
+  writeLines(
+    c(
+      "list(ellmer::tool(",
+      "  function(text) paste('echo:', text),",
+      "  'Echo text.',",
+      "  name = 'echo',",
+      "  arguments = list(text = ellmer::type_string('Text to echo.'))",
+      "))"
+    ),
+    tool_file
+  )
+  tool_file
+}
+
+# Writes an mcptools config file with one server and removes the server from
+# the registry afterwards.
+local_mcp_config <- function(name, server, env = parent.frame()) {
+  config_file <- withr::local_tempfile(fileext = ".json", .local_envir = env)
+  servers <- list()
+  servers[[name]] <- server
+  jsonlite::write_json(
+    list(mcpServers = servers),
+    config_file,
+    auto_unbox = TRUE
+  )
+
+  withr::defer(
+    {
+      if (name %in% names(the$mcp_servers)) {
+        try(mcp_transport_close(the$mcp_servers[[name]]$transport))
+        the$mcp_servers[[name]] <- NULL
+      }
+    },
+    envir = env
+  )
+
+  config_file
+}
+
+wait_for_mcp_http_server <- function(process, url, timeout = 30) {
+  deadline <- Sys.time() + timeout
+
+  repeat {
+    if (!process$is_alive()) {
+      cli::cli_abort(c(
+        "MCP HTTP server failed to start.",
+        i = "stderr: {process$read_all_error()}"
+      ))
+    }
+
+    resp <- tryCatch(
+      httr2::request(url) |>
+        httr2::req_error(is_error = function(resp) FALSE) |>
+        httr2::req_timeout(1) |>
+        httr2::req_perform(),
+      error = function(err) NULL
+    )
+    if (!is.null(resp)) {
+      return(invisible(process))
+    }
+
+    if (Sys.time() > deadline) {
+      cli::cli_abort("Timed out waiting for the MCP HTTP server.")
+    }
+
+    Sys.sleep(0.1)
+  }
+}
+
+mock_json_response <- function(req, body, status = 200L) {
+  httr2::response(
+    status_code = status,
+    url = req$url,
+    method = req$method,
+    headers = list("Content-Type" = "application/json"),
+    body = charToRaw(to_json(body))
+  )
+}
+
+unsupported_version_response <- function(req, message, supported) {
+  mock_json_response(
+    req,
+    jsonrpc_response(
+      message$id,
+      error = list(
+        code = -32022,
+        message = "Unsupported protocol version",
+        data = list(
+          supported = as.list(supported),
+          requested = message$params[["_meta"]][[meta_protocol_version]]
+        )
+      )
+    ),
+    status = 400L
+  )
+}
+
+# Mocks an HTTP server on the 2026-07-28 release. `on_discover` and `on_call`
+# can return a response to replace the default one. Returns an environment
+# whose `requests` records each request's headers and body.
+local_modern_http_mock <- function(
+  tools = NULL,
+  on_discover = NULL,
+  on_call = NULL,
+  env = parent.frame()
+) {
+  seen <- new.env(parent = emptyenv())
+  seen$requests <- list()
+  tools <- tools %||%
+    list(list(
+      name = "echo",
+      inputSchema = list(type = "object", properties = named_list())
+    ))
+
+  discover_result <- list(
+    resultType = "complete",
+    supportedVersions = list(latest_modern_protocol_version),
+    capabilities = list(tools = named_list()),
+    ttlMs = 0,
+    cacheScope = "public"
+  )
+  discover_result[["_meta"]] <- set_names(
+    list(list(name = "modern", version = "1.0.0")),
+    meta_server_info
+  )
+
+  httr2::local_mocked_responses(
+    function(req) {
+      message <- req$body$data
+      seen$requests[[length(seen$requests) + 1L]] <- list(
+        headers = req$headers,
+        body = message
+      )
+
+      custom <- switch(
+        message$method,
+        "server/discover" = on_discover,
+        "tools/call" = on_call
+      )
+      if (!is.null(custom)) {
+        resp <- custom(req, message)
+        if (!is.null(resp)) {
+          return(resp)
+        }
+      }
+
+      if (is.null(message$id)) {
+        return(httr2::response(
+          status_code = 202L,
+          url = req$url,
+          method = req$method
+        ))
+      }
+
+      result <- switch(
+        message$method,
+        "server/discover" = discover_result,
+        # for servers that support both releases
+        "initialize" = list(
+          protocolVersion = "2025-11-25",
+          capabilities = named_list(),
+          serverInfo = list(name = "modern", version = "1.0.0")
+        ),
+        "tools/list" = list(
+          resultType = "complete",
+          tools = tools,
+          ttlMs = 0,
+          cacheScope = "public"
+        ),
+        "tools/call" = list(
+          resultType = "complete",
+          content = list(list(type = "text", text = "ok"))
+        )
+      )
+      mock_json_response(req, jsonrpc_response(message$id, result))
+    },
+    env = env
+  )
+
+  seen
+}
