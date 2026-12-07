@@ -29,15 +29,15 @@
             }
           },
           "instructions": "This provides information about a running R session.",
+          "ttlMs": 0,
+          "cacheScope": "public",
+          "resultType": "complete",
           "_meta": {
             "io.modelcontextprotocol/serverInfo": {
               "name": "R mcptools server",
               "version": "0.0.1"
             }
-          },
-          "ttlMs": 0,
-          "cacheScope": "public",
-          "resultType": "complete"
+          }
         }
       }
 

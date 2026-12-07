@@ -43,9 +43,11 @@ split_envvar <- function(x) {
 
 # The 2026-07-28 release mirrors some request fields into HTTP headers. Values
 # that aren't plain printable ASCII, have surrounding whitespace, or look
-# encoded already are sent base64-encoded between `=?base64?` and `?=`.
+# encoded already are sent base64-encoded between `=?base64?` and `?=`. So
+# are empty values, which curl would otherwise drop.
 encode_header_value <- function(x) {
-  safe <- grepl("^[\\x20-\\x7E\\t]*$", x, perl = TRUE) &&
+  safe <- nzchar(x) &&
+    grepl("^[\\x20-\\x7E\\t]*$", x, perl = TRUE) &&
     !grepl("^\\s|\\s$", x, perl = TRUE) &&
     !grepl(header_base64_pattern, x, perl = TRUE)
   if (safe) {

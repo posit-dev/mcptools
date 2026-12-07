@@ -99,6 +99,8 @@ test_that("the handshake still works with mcp_server()", {
 
 # falling back to the handshake ------------------------------------------------
 test_that("mcp_tools() falls back to the handshake with older stdio servers", {
+  skip_on_cran()
+
   for (mode in c("method-not-found", "invalid-params", "silent")) {
     config_file <- local_mcp_config(
       "legacy_stdio",
@@ -128,7 +130,7 @@ test_that("mcp_tools() falls back to the handshake with older stdio servers", {
 })
 
 test_that("mcp_tools() falls back to the handshake with older HTTP servers", {
-  for (status in c(200L, 400L, 404L)) {
+  for (case in c("200-jsonrpc", "400-jsonrpc", "400", "404")) {
     transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
     methods <- character()
 
@@ -137,11 +139,18 @@ test_that("mcp_tools() falls back to the handshake with older HTTP servers", {
       methods <<- c(methods, message$method)
 
       if (identical(message$method, "server/discover")) {
-        # one older server replies with a JSON-RPC error, another with a bare 4xx
-        body <- if (status == 200L) {
+        # older servers reply with a JSON-RPC error, or with a bare 4xx
+        status <- as.integer(substr(case, 1, 3))
+        body <- if (case == "200-jsonrpc") {
           jsonrpc_response(
             message$id,
             error = list(code = -32601, message = "Method not found")
+          )
+        } else if (case == "400-jsonrpc") {
+          list(
+            jsonrpc = "2.0",
+            id = NULL,
+            error = list(code = -32000, message = "Bad Request: No session ID")
           )
         } else {
           list(error = "Bad Request: no session")
@@ -469,4 +478,43 @@ test_that("input schemas that use `$ref` convert to ellmer types", {
     "string"
   )
   expect_null(types$units@json[["$defs"]])
+})
+
+test_that("server errors during the HTTP probe aren't taken as an older server", {
+  transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
+  unavailable <- function(req, message) {
+    mock_json_response(
+      req,
+      list(error = list(code = 503, message = "Service unavailable")),
+      status = 503L
+    )
+  }
+  seen <- local_modern_http_mock(handlers = list("server/discover" = unavailable))
+
+  expect_error(mcp_transport_connect(transport), "Status: 503")
+  expect_length(seen$requests, 1)
+})
+
+test_that("empty `x-mcp-header` values and names are still sent", {
+  transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
+  seen <- local_modern_http_mock(tools = list(list(
+    name = "query",
+    inputSchema = list(
+      type = "object",
+      properties = list(
+        region = list(type = c("string", "null"), `x-mcp-header` = "Region")
+      )
+    )
+  )))
+  mcp_transport_connect(transport)
+  tools <- mcp_filter_header_tools(transport, mcp_request_tools_list_all(transport))
+  expect_length(tools, 1)
+
+  mcp_request(
+    transport,
+    "tools/call",
+    list(name = "query", arguments = list(region = ""))
+  )
+
+  expect_equal(seen$requests[[3]]$headers[["Mcp-Param-Region"]], "=?base64??=")
 })

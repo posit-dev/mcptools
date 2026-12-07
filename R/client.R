@@ -573,8 +573,7 @@ mcp_config_headers <- function(headers, oauth = list(), call = caller_env()) {
     "mcp-method",
     "mcp-name"
   )
-  reserved <- tolower(header_names) %in%
-    reserved_headers |
+  reserved <- (tolower(header_names) %in% reserved_headers) |
     startsWith(tolower(header_names), "mcp-param-")
 
   if (any(reserved)) {
@@ -896,8 +895,8 @@ mcp_newest_modern_version <- function(versions) {
   common[[length(common)]]
 }
 
-# Returns the reply to `server/discover`, or `NULL` when the server's reply
-# shows it predates the 2026-07-28 release.
+# Returns the reply to `server/discover`, or `NULL` for an HTTP 4xx without a
+# JSON-RPC error or no reply on stdio.
 mcp_transport_discover <- function(transport, version, call = caller_env()) {
   message <- mcp_message(transport, "server/discover", version = version)
 
@@ -912,7 +911,7 @@ mcp_transport_discover <- function(transport, version, call = caller_env()) {
 
   tryCatch(
     mcp_transport_request(transport, message, call = call),
-    mcptools_http_status_error = function(err) NULL
+    mcptools_http_client_error = function(err) NULL
   )
 }
 
@@ -1115,7 +1114,6 @@ mcp_inherited_env <- function() {
 }
 
 mcp_process_error_lines <- function(process) {
-  process$wait(1000)
   lines <- readLines(process$get_error_file(), warn = FALSE)
   lines[!grepl("^Ran [0-9]+/[0-9]+ deferred expressions$", lines)]
 }

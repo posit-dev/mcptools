@@ -596,6 +596,7 @@ test_that("modern tools/list includes resultType and cache fields", {
   result <- stdio_responses(modern_request("tools/list"))[[1]]$result
 
   expect_equal(result$resultType, "complete")
+  expect_equal(result[["_meta"]][[meta_server_info]]$name, "R mcptools server")
   expect_equal(result$ttlMs, 0L)
   expect_equal(result$cacheScope, "public")
   # titles are shaped for the request's version, not the handshake's
@@ -715,13 +716,33 @@ test_that("header values that aren't plain ASCII are base64-encoded", {
     "=?base64?SGVsbG8sIOS4lueVjA==?="
   )
   expect_equal(encode_header_value(" padded "), "=?base64?IHBhZGRlZCA=?=")
+  expect_equal(encode_header_value(""), "=?base64??=")
   expect_equal(encode_header_value("line1\nline2"), "=?base64?bGluZTEKbGluZTI=?=")
   expect_equal(
     encode_header_value("=?base64?literal?="),
     "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?="
   )
 
-  for (x in c("us-west1", "Hello, \u4e16\u754c", " padded ", "=?base64?literal?=")) {
+  for (x in c("us-west1", "Hello, \u4e16\u754c", " padded ", "", "=?base64?literal?=")) {
     expect_equal(decode_header_value(encode_header_value(x)), x)
   }
+})
+
+test_that("modern tools/call reports unknown tools as invalid params", {
+  local_modern_server_tools()
+
+  for (params in list(list(name = "missing"), list())) {
+    response <- stdio_responses(modern_request("tools/call", params))[[1]]
+    expect_equal(response$error$code, -32602)
+  }
+})
+
+test_that("HTTP requests with a modern version header need modern `_meta`", {
+  res <- handle_http_request(local_http_post_request(
+    list(jsonrpc = "2.0", id = 1, method = "tools/list"),
+    HTTP_MCP_PROTOCOL_VERSION = latest_modern_protocol_version
+  ))
+
+  expect_equal(res$status, 400L)
+  expect_equal(jsonlite::parse_json(res$body)$error$code, -32602)
 })

@@ -345,3 +345,7 @@ local_modern_http_mock <- function(
 
   seen
 }
+
+tools_list_request <- function(id = 2L) {
+  list(jsonrpc = "2.0", id = id, method = "tools/list")
+}

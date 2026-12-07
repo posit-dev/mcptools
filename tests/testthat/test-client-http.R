@@ -472,10 +472,7 @@ test_that("Streamable HTTP JSON responses must match the request id", {
   })
 
   expect_error(
-    mcp_transport_request(
-      transport,
-      list(jsonrpc = "2.0", id = 2L, method = "tools/list")
-    ),
+    mcp_transport_request(transport, tools_list_request()),
     "unexpected request id"
   )
 })
@@ -591,10 +588,7 @@ test_that("HTTP requests transparently reinitialize after a session 404", {
     )
   })
 
-  response <- mcp_transport_request(
-    transport,
-    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
-  )
+  response <- mcp_transport_request(transport, tools_list_request())
 
   expect_false(is.null(response$result))
   expect_equal(transport$session_id, "new-session")
@@ -642,10 +636,7 @@ test_that("reinitializing after a session 404 declares the same capabilities", {
     )
   })
 
-  mcp_transport_request(
-    transport,
-    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
-  )
+  mcp_transport_request(transport, tools_list_request())
 
   expect_named(
     initialize_params$capabilities$extensions,
@@ -689,10 +680,7 @@ test_that("HTTP requests surface a session-expired error when reinit can't recov
   })
 
   expect_error(
-    mcp_transport_request(
-      transport,
-      list(jsonrpc = "2.0", id = 2L, method = "tools/list")
-    ),
+    mcp_transport_request(transport, tools_list_request()),
     class = "mcptools_http_session_expired"
   )
   expect_null(transport$session_id)
@@ -715,10 +703,7 @@ test_that("Streamable HTTP serializes response-bearing requests", {
     )
   })
 
-  mcp_transport_request(
-    transport,
-    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
-  )
+  mcp_transport_request(transport, tools_list_request())
   expect_false(transport$http_request_active)
 })
 
@@ -729,10 +714,7 @@ test_that("the active request guard is released after errors", {
     httr2::response(status_code = 500L, url = req$url, method = req$method)
   })
 
-  expect_error(mcp_transport_request(
-    transport,
-    list(jsonrpc = "2.0", id = 2L, method = "tools/list")
-  ))
+  expect_error(mcp_transport_request(transport, tools_list_request()))
   expect_false(transport$http_request_active)
 })
 

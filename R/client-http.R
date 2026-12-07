@@ -80,7 +80,7 @@ mcp_transport_http_send <- function(
 
   if (status >= 400L) {
     # Servers on the 2026-07-28 release send some errors with a 4xx status
-    if (expect_response) {
+    if (expect_response && status < 500L) {
       response <- mcp_transport_http_error_body(resp)
       if (!is.null(response)) {
         return(response)
@@ -92,7 +92,7 @@ mcp_transport_http_send <- function(
         "MCP HTTP request failed.",
         i = "Status: {.val {status}}."
       ),
-      class = "mcptools_http_status_error",
+      class = if (status < 500L) "mcptools_http_client_error",
       call = call
     )
   }
@@ -604,7 +604,11 @@ mcp_transport_http_error_body <- function(resp) {
 
   mcp_log_json_text("FROM SERVER: ", text)
   parsed <- tryCatch(jsonlite::parse_json(text), error = function(err) NULL)
-  if (!is.list(parsed) || !is.list(parsed$error)) {
+  if (
+    !is.list(parsed) ||
+      !identical(parsed$jsonrpc, "2.0") ||
+      !is.numeric(parsed$error$code)
+  ) {
     return(NULL)
   }
 
@@ -721,14 +725,6 @@ mcp_filter_header_tools <- function(transport, tools) {
 mcp_tool_header_params <- function(schema, call = caller_env()) {
   params <- mcp_schema_header_params(schema, call = call)
 
-  if (length(params) != mcp_count_header_markings(schema)) {
-    mcp_abort_header_param(
-      "{.field x-mcp-header} can only mark properties reached through \\
-       {.field properties} alone.",
-      call = call
-    )
-  }
-
   headers <- tolower(vapply(params, function(p) p$header, character(1)))
   if (anyDuplicated(headers)) {
     mcp_abort_header_param(
@@ -740,70 +736,78 @@ mcp_tool_header_params <- function(schema, call = caller_env()) {
   params
 }
 
+# Markings are only valid on properties reached from the root through
+# `properties` alone, i.e. not through `items`, `oneOf`, `$ref`, and so on.
 mcp_schema_header_params <- function(
-  schema,
+  node,
   path = character(),
+  reachable = TRUE,
+  is_property = FALSE,
   call = caller_env()
 ) {
-  if (!is.list(schema) || !is.list(schema$properties)) {
+  if (!is.list(node)) {
     return(list())
   }
 
+  keys <- names(node) %||% rep("", length(node))
   params <- list()
-  for (name in names(schema$properties)) {
-    property <- schema$properties[[name]]
-    header <- if (is.list(property)) property[["x-mcp-header"]]
+  for (i in seq_along(node)) {
+    key <- keys[[i]]
 
-    if (!is.null(header)) {
-      if (!is_string(header) || !grepl(header_name_pattern, header)) {
+    if (identical(key, "x-mcp-header")) {
+      if (!reachable || !is_property) {
         mcp_abort_header_param(
-          "{.field x-mcp-header} for {.field {name}} isn't a valid header name.",
+          "{.field x-mcp-header} can only mark properties reached through \\
+           {.field properties} alone.",
           call = call
         )
       }
-      if (
-        !is_string(property$type) ||
-          !property$type %in% c("string", "integer", "boolean")
-      ) {
-        mcp_abort_header_param(
-          "{.field x-mcp-header} can only mark string, integer, or boolean \\
-           properties, but {.field {name}} isn't one.",
-          call = call
+      params <- c(params, list(mcp_header_param(node, path, call = call)))
+    } else if (identical(key, "properties") && is_named(node[[i]])) {
+      for (name in names(node[[i]])) {
+        params <- c(
+          params,
+          mcp_schema_header_params(
+            node[[i]][[name]],
+            c(path, name),
+            reachable = reachable,
+            is_property = TRUE,
+            call = call
+          )
         )
       }
-
-      params <- c(params, list(list(path = c(path, name), header = header)))
+    } else {
+      params <- c(
+        params,
+        mcp_schema_header_params(node[[i]], path, reachable = FALSE, call = call)
+      )
     }
-
-    params <- c(
-      params,
-      mcp_schema_header_params(property, c(path, name), call = call)
-    )
   }
 
   params
 }
 
-# Counts `x-mcp-header` markings anywhere in a schema. Names directly under
-# `properties` are property names rather than keywords.
-mcp_count_header_markings <- function(x, in_properties = FALSE) {
-  if (!is.list(x)) {
-    return(0L)
+mcp_header_param <- function(property, path, call = caller_env()) {
+  header <- property[["x-mcp-header"]]
+  name <- path[[length(path)]]
+
+  if (!is_string(header) || !grepl(header_name_pattern, header)) {
+    mcp_abort_header_param(
+      "{.field x-mcp-header} for {.field {name}} isn't a valid header name.",
+      call = call
+    )
   }
 
-  keys <- names(x) %||% rep("", length(x))
-  count <- 0L
-  for (i in seq_along(x)) {
-    is_keyword <- !in_properties
-    count <- count +
-      (is_keyword && identical(keys[[i]], "x-mcp-header")) +
-      mcp_count_header_markings(
-        x[[i]],
-        in_properties = is_keyword && identical(keys[[i]], "properties")
-      )
+  type <- setdiff(unlist(property$type), "null")
+  if (length(type) != 1 || !type %in% c("string", "integer", "boolean")) {
+    mcp_abort_header_param(
+      "{.field x-mcp-header} can only mark string, integer, or boolean \\
+       properties, but {.field {name}} isn't one.",
+      call = call
+    )
   }
 
-  count
+  list(path = path, header = header)
 }
 
 # HTTP header field names (RFC 9110 tokens)

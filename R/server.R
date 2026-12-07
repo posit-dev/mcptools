@@ -384,6 +384,13 @@ handle_http_post <- function(req) {
     return(handle_http_modern_post(data, req))
   }
 
+  # a modern version header without a modern body is missing its `_meta`
+  if (is_modern_protocol_version(req$HTTP_MCP_PROTOCOL_VERSION)) {
+    return(http_modern_response(
+      missing_meta_error(data$id, meta_protocol_version)
+    ))
+  }
+
   if (!validate_http_protocol_version(req)) {
     return(http_bad_request("Invalid or unsupported MCP-Protocol-Version"))
   }
@@ -542,11 +549,7 @@ handle_modern_request <- function(data, req = NULL) {
   }
 
   if (!is.list(meta[[meta_client_capabilities]])) {
-    return(modern_error(
-      id,
-      -32602,
-      paste("Missing", meta_client_capabilities, "in `_meta`")
-    ))
+    return(missing_meta_error(id, meta_client_capabilities))
   }
 
   response <- switch(
@@ -560,6 +563,16 @@ handle_modern_request <- function(data, req = NULL) {
       )
     ),
     "tools/call" = {
+      name <- data$params$name
+      if (!is_string(name) || !name %in% names(get_mcptools_tools())) {
+        return(list(
+          status = 200L,
+          body = jsonrpc_response(
+            id,
+            error = list(code = -32602, message = paste("Unknown tool:", name))
+          )
+        ))
+      }
       data$protocolVersion <- version
       # see the comment in handle_http_request_message()
       if (!is.null(req)) {
@@ -578,6 +591,7 @@ handle_modern_request <- function(data, req = NULL) {
 
   if (!is.null(response$result)) {
     response$result$resultType <- "complete"
+    response$result[["_meta"]][[meta_server_info]] <- server_info()
   }
 
   list(status = 200L, body = response)
@@ -592,13 +606,19 @@ handle_http_modern_post <- function(data, req) {
     ))
   }
 
-  res <- handle_modern_request(data, req = req)
+  http_modern_response(handle_modern_request(data, req = req))
+}
 
+http_modern_response <- function(res) {
   list(
     status = res$status,
     headers = list("Content-Type" = "application/json"),
     body = to_json(res$body)
   )
+}
+
+missing_meta_error <- function(id, field) {
+  modern_error(id, -32602, paste("Missing", field, "in `_meta`"))
 }
 
 modern_error <- function(id, code, message, data = NULL) {
@@ -646,14 +666,14 @@ http_header_mismatch <- function(data, req) {
 }
 
 discover_result <- function() {
-  res <- list(
-    supportedVersions = as.list(supported_protocol_versions),
-    capabilities = server_capabilities(),
-    instructions = server_instructions
+  c(
+    list(
+      supportedVersions = as.list(supported_protocol_versions),
+      capabilities = server_capabilities(),
+      instructions = server_instructions
+    ),
+    cache_fields()
   )
-  res[["_meta"]] <- set_names(list(server_info()), meta_server_info)
-
-  c(res, cache_fields())
 }
 
 # Required on discover and list results; a TTL of 0 asks clients not to reuse

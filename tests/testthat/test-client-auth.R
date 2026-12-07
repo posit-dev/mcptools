@@ -323,7 +323,7 @@ test_that("HTTP requests attach cached OAuth bearer tokens", {
   ))
   transport$oauth_token <- list(access_token = "cached-token")
 
-  req <- mcp_transport_http_request(transport, list(jsonrpc = "2.0", id = 2L, method = "tools/list"))
+  req <- mcp_transport_http_request(transport, tools_list_request())
   headers <- httr2::req_get_headers(req, "reveal")
   expect_equal(headers$Authorization, "Bearer cached-token")
 })
@@ -473,7 +473,7 @@ test_that("mcp_transport_http_send retries once after a 401 and succeeds", {
     )
   })
 
-  response <- mcp_transport_request(transport, list(jsonrpc = "2.0", id = 2L, method = "tools/list"))
+  response <- mcp_transport_request(transport, tools_list_request())
   expect_equal(calls, 2L)
   expect_false(is.null(response$result))
 })
@@ -490,7 +490,7 @@ test_that("an unrecoverable 401 raises an auth-required condition", {
   })
 
   expect_error(
-    mcp_transport_request(transport, list(jsonrpc = "2.0", id = 2L, method = "tools/list")),
+    mcp_transport_request(transport, tools_list_request()),
     class = "mcptools_http_auth_required"
   )
 })
