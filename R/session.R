@@ -86,7 +86,7 @@ as_tool_call_result <- function(data, result) {
 
   structured_content <- as_mcp_structured_content(
     result,
-    data$protocolVersion %||% the$protocol_version %||% latest_protocol_version
+    data$protocolVersion %||% the$protocol_version %||% latest_legacy_protocol_version
   )
 
   jsonrpc_response(

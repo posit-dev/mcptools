@@ -367,7 +367,7 @@ test_that("mcp_tools() supports Streamable HTTP JSON responses", {
         body = charToRaw(to_json(jsonrpc_response(
           message$id,
           result = list(
-            protocolVersion = latest_protocol_version,
+            protocolVersion = latest_legacy_protocol_version,
             capabilities = named_list(),
             serverInfo = list(name = "remote-server", version = "1.0.0")
           )
@@ -475,7 +475,7 @@ test_that("tools/list pagination is capped and warns referencing the envvar", {
   withr::local_envvar(MCPTOOLS_TOOLS_LIST_MAX_PAGES = "3")
 
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
-  transport$protocol_version <- latest_protocol_version
+  transport$protocol_version <- latest_legacy_protocol_version
 
   pages <- 0L
   httr2::local_mocked_responses(function(req) {
@@ -509,7 +509,7 @@ test_that("tools/list server error messages are surfaced literally, never evalua
   payload <- "{Sys.setenv(MCPTOOLS_INJECTION_CANARY = 'pwned')}"
 
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
-  transport$protocol_version <- latest_protocol_version
+  transport$protocol_version <- latest_legacy_protocol_version
 
   httr2::local_mocked_responses(function(req) {
     message <- req$body$data
@@ -534,7 +534,7 @@ test_that("tools/list server error messages are surfaced literally, never evalua
 test_that("HTTP requests transparently reinitialize after a session 404", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
   transport$session_id <- "old-session"
-  transport$protocol_version <- latest_protocol_version
+  transport$protocol_version <- latest_legacy_protocol_version
 
   methods <- character()
   httr2::local_mocked_responses(function(req) {
@@ -562,7 +562,7 @@ test_that("HTTP requests transparently reinitialize after a session 404", {
         body = charToRaw(to_json(jsonrpc_response(
           message$id,
           result = list(
-            protocolVersion = latest_protocol_version,
+            protocolVersion = latest_legacy_protocol_version,
             capabilities = named_list(),
             serverInfo = list(name = "remote-server", version = "1.0.0")
           )
@@ -595,7 +595,7 @@ test_that("HTTP requests transparently reinitialize after a session 404", {
 test_that("reinitializing after a session 404 declares the same capabilities", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
   transport$session_id <- "old-session"
-  transport$protocol_version <- latest_protocol_version
+  transport$protocol_version <- latest_legacy_protocol_version
   transport$capabilities <- list(
     extensions = list(`io.modelcontextprotocol/ui` = named_list())
   )
@@ -609,7 +609,7 @@ test_that("reinitializing after a session 404 declares the same capabilities", {
     if (identical(message$method, "initialize")) {
       initialize_params <<- message$params
       result <- list(
-        protocolVersion = latest_protocol_version,
+        protocolVersion = latest_legacy_protocol_version,
         capabilities = named_list(),
         serverInfo = list(name = "remote-server", version = "1.0.0")
       )
@@ -641,7 +641,7 @@ test_that("reinitializing after a session 404 declares the same capabilities", {
 test_that("HTTP requests surface a session-expired error when reinit can't recover", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
   transport$session_id <- "session-1"
-  transport$protocol_version <- latest_protocol_version
+  transport$protocol_version <- latest_legacy_protocol_version
 
   # every session-bearing request 404s; only a sessionless initialize succeeds
   httr2::local_mocked_responses(function(req) {
@@ -665,7 +665,7 @@ test_that("HTTP requests surface a session-expired error when reinit can't recov
       body = charToRaw(to_json(jsonrpc_response(
         message$id,
         result = list(
-          protocolVersion = latest_protocol_version,
+          protocolVersion = latest_legacy_protocol_version,
           capabilities = named_list(),
           serverInfo = list(name = "remote-server", version = "1.0.0")
         )

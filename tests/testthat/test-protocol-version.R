@@ -12,11 +12,11 @@ test_that("negotiate_protocol_version returns client version when supported", {
 test_that("negotiate_protocol_version returns latest for unsupported version", {
   expect_equal(
     negotiate_protocol_version("2099-01-01"),
-    latest_protocol_version
+    latest_legacy_protocol_version
   )
   expect_equal(
     negotiate_protocol_version("not-a-version"),
-    latest_protocol_version
+    latest_legacy_protocol_version
   )
 })
 
@@ -46,7 +46,7 @@ test_that("capabilities uses supplied protocol version", {
 
 test_that("capabilities defaults to latest protocol version", {
   res <- capabilities()
-  expect_equal(res$protocolVersion, latest_protocol_version)
+  expect_equal(res$protocolVersion, latest_legacy_protocol_version)
 })
 
 test_that("capabilities includes instructions for versions >= 2025-03-26", {
@@ -66,7 +66,7 @@ test_that("capabilities omits instructions for version 2024-11-05", {
 })
 
 test_that("capabilities always includes required fields", {
-  for (version in supported_protocol_versions) {
+  for (version in legacy_protocol_versions) {
     res <- capabilities(version)
     expect_true(!is.null(res$protocolVersion))
     expect_true(!is.null(res$capabilities))

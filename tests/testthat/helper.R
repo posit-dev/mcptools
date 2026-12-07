@@ -68,7 +68,7 @@ local_streamable_http_mock_server <- function(
 
   jsonlite::write_json(
     list(
-      protocol_version = latest_protocol_version,
+      protocol_version = latest_legacy_protocol_version,
       session_id = "session-1",
       post_sse = post_sse,
       require_bearer = require_bearer,

@@ -421,7 +421,7 @@ handle_http_notification_or_response <- function(data) {
 
 http_message_protocol_version <- function(data, req) {
   if (identical(data$method, "initialize")) {
-    client_version <- data$params$protocolVersion %||% latest_protocol_version
+    client_version <- data$params$protocolVersion %||% latest_legacy_protocol_version
     return(negotiate_protocol_version(client_version))
   }
 
@@ -430,12 +430,12 @@ http_message_protocol_version <- function(data, req) {
 
 handle_http_request_message <- function(
   data,
-  protocol_version = the$protocol_version %||% latest_protocol_version
+  protocol_version = the$protocol_version %||% latest_legacy_protocol_version
 ) {
   if (data$method == "initialize") {
     # while protocolVersion is required per spec,
     # we fall back rather than erroring
-    client_version <- data$params$protocolVersion %||% latest_protocol_version
+    client_version <- data$params$protocolVersion %||% latest_legacy_protocol_version
     negotiated <- negotiate_protocol_version(client_version)
     the$protocol_version <- negotiated
     return(jsonrpc_response(data$id, capabilities(negotiated)))
@@ -514,7 +514,7 @@ handle_message_from_client <- function(line) {
   if (data$method == "initialize") {
     # while protocolVersion is required per spec,
     # we fall back rather than erroring
-    client_version <- data$params$protocolVersion %||% latest_protocol_version
+    client_version <- data$params$protocolVersion %||% latest_legacy_protocol_version
     negotiated <- negotiate_protocol_version(client_version)
     the$protocol_version <- negotiated
     res <- jsonrpc_response(data$id, capabilities(negotiated))
@@ -733,7 +733,7 @@ cat_json <- function(x) {
   nanonext::write_stdout(to_json(x))
 }
 
-capabilities <- function(protocol_version = latest_protocol_version) {
+capabilities <- function(protocol_version = latest_legacy_protocol_version) {
   res <- list(
     protocolVersion = protocol_version,
     capabilities = list(
@@ -763,7 +763,7 @@ capabilities <- function(protocol_version = latest_protocol_version) {
   res
 }
 
-tool_as_json <- function(tool, protocol_version = latest_protocol_version) {
+tool_as_json <- function(tool, protocol_version = latest_legacy_protocol_version) {
   dummy_provider <- ellmer::Provider("dummy", "dummy", "dummy")
 
   as_json <- getNamespace("ellmer")[["as_json"]]
@@ -865,7 +865,7 @@ append_tool_fn <- function(data) {
 
   data$protocolVersion <- data$protocolVersion %||%
     the$protocol_version %||%
-    latest_protocol_version
+    latest_legacy_protocol_version
   data$tool <- get_mcptools_tools()[[tool_name]]
   data
 }

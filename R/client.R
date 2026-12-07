@@ -759,7 +759,7 @@ mcp_transport_store_initialize <- function(
   }
 
   protocol_version <- response$result$protocolVersion %||%
-    latest_protocol_version
+    latest_legacy_protocol_version
 
   if (!protocol_version %in% supported_protocol_versions) {
     cli::cli_abort(
@@ -1500,7 +1500,7 @@ mcp_request_initialize <- function(id = 1L, capabilities = named_list()) {
     id = id,
     method = "initialize",
     params = list(
-      protocolVersion = latest_protocol_version,
+      protocolVersion = latest_legacy_protocol_version,
       capabilities = capabilities,
       clientInfo = list(
         name = "mcptools",
