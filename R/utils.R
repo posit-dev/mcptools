@@ -223,10 +223,8 @@ ipv6_embedded_ipv4_octets <- function(hextets) {
   }
 
   c(
-    hextets[[7]] %/% 256L,
-    hextets[[7]] %% 256L,
-    hextets[[8]] %/% 256L,
-    hextets[[8]] %% 256L
+    hextets[[7]] %/% 256L, hextets[[7]] %% 256L,
+    hextets[[8]] %/% 256L, hextets[[8]] %% 256L
   )
 }
 
@@ -278,11 +276,7 @@ ipv6_expand_groups <- function(x, allow_ipv4_tail) {
   for (i in seq_len(n)) {
     group <- groups[[i]]
     if (grepl(".", group, fixed = TRUE)) {
-      octets <- if (allow_ipv4_tail && i == n) {
-        ipv4_literal_octets(group)
-      } else {
-        NULL
-      }
+      octets <- if (allow_ipv4_tail && i == n) ipv4_literal_octets(group) else NULL
       if (is.null(octets)) {
         return(NULL)
       }

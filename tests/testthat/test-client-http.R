@@ -616,11 +616,7 @@ test_that("reinitializing after a session 404 declares the same capabilities", {
   httr2::local_mocked_responses(function(req) {
     message <- req$body$data
     if (identical(req$headers$`MCP-Session-Id`, "old-session")) {
-      return(httr2::response(
-        status_code = 404L,
-        url = req$url,
-        method = req$method
-      ))
+      return(httr2::response(status_code = 404L, url = req$url, method = req$method))
     }
     if (identical(message$method, "initialize")) {
       initialize_params <<- message$params
