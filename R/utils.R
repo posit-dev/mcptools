@@ -41,6 +41,36 @@ split_envvar <- function(x) {
   trimws(strsplit(x, ",", fixed = TRUE)[[1]])
 }
 
+# The 2026-07-28 release mirrors some request fields into HTTP headers. Values
+# that aren't plain printable ASCII, have surrounding whitespace, or look
+# encoded already are sent base64-encoded between `=?base64?` and `?=`.
+encode_header_value <- function(x) {
+  safe <- grepl("^[\\x20-\\x7E\\t]*$", x, perl = TRUE) &&
+    !grepl("^\\s|\\s$", x, perl = TRUE) &&
+    !grepl(header_base64_pattern, x, perl = TRUE)
+  if (safe) {
+    return(x)
+  }
+
+  encoded <- gsub("\n", "", jsonlite::base64_enc(charToRaw(enc2utf8(x))))
+  paste0("=?base64?", encoded, "?=")
+}
+
+decode_header_value <- function(x) {
+  if (is.null(x) || !grepl(header_base64_pattern, x, perl = TRUE)) {
+    return(x)
+  }
+
+  decoded <- tryCatch(
+    rawToChar(jsonlite::base64_dec(sub(header_base64_pattern, "\\1", x))),
+    error = function(err) NA_character_
+  )
+  Encoding(decoded) <- "UTF-8"
+  decoded
+}
+
+header_base64_pattern <- "^=\\?base64\\?(.*)\\?=$"
+
 first_nonempty_string <- function(...) {
   for (x in list(...)) {
     if (is_string(x) && nzchar(x)) {
@@ -193,8 +223,10 @@ ipv6_embedded_ipv4_octets <- function(hextets) {
   }
 
   c(
-    hextets[[7]] %/% 256L, hextets[[7]] %% 256L,
-    hextets[[8]] %/% 256L, hextets[[8]] %% 256L
+    hextets[[7]] %/% 256L,
+    hextets[[7]] %% 256L,
+    hextets[[8]] %/% 256L,
+    hextets[[8]] %% 256L
   )
 }
 
@@ -246,7 +278,11 @@ ipv6_expand_groups <- function(x, allow_ipv4_tail) {
   for (i in seq_len(n)) {
     group <- groups[[i]]
     if (grepl(".", group, fixed = TRUE)) {
-      octets <- if (allow_ipv4_tail && i == n) ipv4_literal_octets(group) else NULL
+      octets <- if (allow_ipv4_tail && i == n) {
+        ipv4_literal_octets(group)
+      } else {
+        NULL
+      }
       if (is.null(octets)) {
         return(NULL)
       }

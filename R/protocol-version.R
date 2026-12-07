@@ -28,6 +28,11 @@ latest_modern_protocol_version <- modern_protocol_versions[
 
 default_http_protocol_version <- "2025-03-26"
 
+meta_protocol_version <- "io.modelcontextprotocol/protocolVersion"
+meta_client_capabilities <- "io.modelcontextprotocol/clientCapabilities"
+meta_client_info <- "io.modelcontextprotocol/clientInfo"
+meta_server_info <- "io.modelcontextprotocol/serverInfo"
+
 negotiate_protocol_version <- function(client_version) {
   if (client_version %in% legacy_protocol_versions) {
     client_version
