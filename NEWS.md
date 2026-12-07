@@ -6,6 +6,9 @@
   handshake for servers that predate it. `mcp_server()` answers requests from
   either kind of client, and advertises only the tools capability.
 
+* `mcp_tools()` writes each stdio server's stderr to a temporary file, so
+  servers that log heavily keep responding.
+
 * `mcp_tools()` tools now carry annotations along with the
   tool's `_meta` as `annotations[["_meta"]]`. When a result has `_meta`, the
   tool returns a `ContentToolResult` with its fields merged into `extra`, so

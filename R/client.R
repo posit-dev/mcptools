@@ -347,7 +347,9 @@ mcp_transport_stdio <- function(config, call = caller_env()) {
     env = mcp_server_env(config),
     stdin = "|",
     stdout = "|",
-    stderr = "|"
+    # A file rather than a pipe: nothing reads stderr while the server runs,
+    # and a server that fills the pipe blocks until it's read.
+    stderr = tempfile("mcptools-stderr-", fileext = ".log")
   )
 
   rlang::env(
@@ -1113,7 +1115,8 @@ mcp_inherited_env <- function() {
 }
 
 mcp_process_error_lines <- function(process) {
-  lines <- process$read_all_error_lines()
+  process$wait(1000)
+  lines <- readLines(process$get_error_file(), warn = FALSE)
   lines[!grepl("^Ran [0-9]+/[0-9]+ deferred expressions$", lines)]
 }
 
@@ -1658,6 +1661,7 @@ mcp_transport_stdio_close <- function(transport) {
   if (isTRUE(process$is_alive())) {
     process$kill()
   }
+  unlink(process$get_error_file())
 
   the$server_processes <- the$server_processes[
     !vapply(

@@ -603,3 +603,15 @@ test_that("stdio transport respects `timeout`", {
     2L
   )
 })
+
+test_that("stdio servers that write a lot to stderr don't stall", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport(timeout = 10)
+
+  response <- mcp_transport_stdio_send(
+    transport,
+    stdio_mock_request(1L, stderr = 200000)
+  )
+
+  expect_equal(response$result$id, 1L)
+})
