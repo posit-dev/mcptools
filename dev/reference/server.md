@@ -110,6 +110,31 @@ To run an HTTP server instead, use `type = "http"`:
 The server will listen for HTTP POST requests containing JSON-RPC
 messages.
 
+#### HTTP request checks
+
+Set these R options in the process that runs the HTTP server. Requests
+that fail any of these checks receive HTTP 403.
+
+- `mcptools.http_shared_secret`: A nonempty string that clients must
+  send in the `Plumber-Shared-Secret` header. If this option is unset or
+  empty, the server falls back to the `plumber2.sharedSecret` R option.
+  If neither provides a secret, no shared secret is required.
+
+- `mcptools.http_trusted_hosts`: A character vector of allowed `Host`
+  header values. The server also accepts values from the comma-separated
+  `MCPTOOLS_HTTP_TRUSTED_HOSTS` environment variable. The full header
+  must match exactly, including the port if present (e.g.,
+  `localhost:9000`). If the combined list is empty, the server doesn't
+  check `Host`. This check does not authenticate clients.
+
+- `mcptools.http_allowed_origins`: A character vector of additional
+  allowed `Origin` header values (e.g., `https://example.com`). The
+  server also accepts values from the comma-separated
+  `MCPTOOLS_HTTP_ALLOWED_ORIGINS` environment variable. Requests without
+  an `Origin` header and origins with a hostname of `localhost`,
+  `127.0.0.1`, or `[::1]` pass this check by default. Other origins must
+  match an allowed value exactly.
+
 ### Posit Connect
 
 To deploy an HTTP MCP server to Posit Connect, add a `_server.yml` file
