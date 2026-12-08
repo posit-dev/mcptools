@@ -97,6 +97,30 @@ mcp_server(type = "http", host = "127.0.0.1", port = 9000)
 }\if{html}{\out{</div>}}
 
 The server will listen for HTTP POST requests containing JSON-RPC messages.
+\subsection{HTTP request checks}{
+
+Set these R options in the process that runs the HTTP server. Requests
+that fail any of these checks receive HTTP 403.
+\itemize{
+\item \code{mcptools.http_shared_secret}: A nonempty string that clients must send
+in the \code{Plumber-Shared-Secret} header. If this option is unset or empty,
+the server falls back to the \code{plumber2.sharedSecret} R option. If neither
+provides a secret, no shared secret is required.
+\item \code{mcptools.http_trusted_hosts}: A character vector of allowed \code{Host}
+header values. The server also accepts values from the comma-separated
+\code{MCPTOOLS_HTTP_TRUSTED_HOSTS} environment variable. The full header must
+match exactly, including the port if present (e.g., \code{localhost:9000}).
+If the combined list is empty, the server doesn't check \code{Host}. This
+check does not authenticate clients.
+\item \code{mcptools.http_allowed_origins}: A character vector of additional allowed
+\code{Origin} header values (e.g., \verb{https://example.com}). The server also
+accepts values from the comma-separated \code{MCPTOOLS_HTTP_ALLOWED_ORIGINS}
+environment variable. Requests without an \code{Origin} header and origins
+with a hostname of \code{localhost}, \verb{127.0.0.1}, or \verb{[::1]} pass this check
+by default. Other origins must match an allowed value exactly.
+}
+}
+
 }
 
 \subsection{Posit Connect}{
