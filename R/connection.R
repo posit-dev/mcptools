@@ -1,0 +1,353 @@
+#' R as a client: Connect to one MCP server
+#'
+#' @description
+#' `mcp_connection()` opens a connection to one MCP server, giving access to
+#' its tools, resources, and prompts along with the server's description of
+#' itself. To register the tools of every configured server with an ellmer
+#' chat in one step, see [mcp_tools()].
+#'
+#' Each call opens a new, independent connection, even to the same server.
+#' Close it with `$close()`; otherwise, it closes when R garbage collects it.
+#'
+#' @param server The name of a server in the `config` file, or a list
+#' configuring a server inline in the same format as an entry of the config
+#' file's `mcpServers`, e.g. `list(command = "npx", args = c(...))` or
+#' `list(url = "https://...")`.
+#' @inheritParams client
+#'
+#' @section Server details:
+#'
+#' * `$name`: the server's name in the config file. For inline configs, the
+#'   name the server reports for itself.
+#' * `$info`: the server's name, version, and other details it reports.
+#' * `$capabilities`: the features the server advertises, such as `tools`,
+#'   `resources`, and `prompts`.
+#' * `$instructions`: the server's instructions for using it, if any.
+#'
+#' @section Methods:
+#'
+#' Methods named after an MCP request send that request, with slashes replaced
+#' by underscores. Each checks that the server advertises the matching
+#' capability before sending the request.
+#'
+#' * `$tools_list()`: the server's tools as ellmer tools, ready for a chat's
+#'   `$register_tools()`. Each tool's `annotations` hold the server's hints, as
+#'   described in [mcp_tools()], and the server's name as
+#'   `annotations$mcp_server`.
+#' * `$resources_list()`: a list describing each of the server's resources.
+#' * `$resources_templates_list()`: a list describing each of the server's
+#'   resource templates, i.e. patterns of resource URIs such as
+#'   `repos/{owner}/{repo}`.
+#' * `$resources_read(uri)`: the contents of the resource at `uri`, as a list
+#'   of ellmer content that can be passed to a chat's `$chat()`.
+#' * `$prompts_list()`: a list describing each of the server's prompts.
+#' * `$prompts_get(name, ...)`: the prompt `name` filled in with the named
+#'   arguments in `...`, as a list of ellmer turns.
+#' * `$request(method, params = NULL)`: sends any MCP request, named as in the
+#'   MCP specification (e.g. `"completion/complete"`), and returns the server's
+#'   result without converting it. A JSON-RPC error from the server is raised
+#'   as an R error.
+#' * `$close()`: closes the connection.
+#'
+#' The server's `ignore_tools` setting hides matching tools from
+#' `$tools_list()` and blocks calls to them through those tools. It doesn't
+#' apply to `$request()`, which can list and call any tool. Enforce
+#' permissions on the server if a tool must not be callable.
+#'
+#' @returns
+#' An R6 object with the fields and methods described above.
+#'
+#' @examples
+#' \dontrun{
+#' conn <- mcp_connection("example")
+#'
+#' conn$info
+#' conn$capabilities
+#'
+#' chat <- ellmer::chat_anthropic()
+#' chat$register_tools(conn$tools_list())
+#'
+#' conn$resources_list()
+#' chat$chat("Summarize this file.", !!!conn$resources_read("file:///foo.txt"))
+#'
+#' conn$prompts_list()
+#' conn$prompts_get("review", code = "x <- 1")
+#'
+#' # the same prompt request, without converting the reply
+#' conn$request(
+#'   "prompts/get",
+#'   list(name = "review", arguments = list(code = "x <- 1"))
+#' )
+#'
+#' conn$close()
+#' }
+#' @export
+mcp_connection <- function(server = NULL, config = NULL) {
+  if (is.list(server)) {
+    return(McpConnection$new(server, call = current_env()))
+  }
+
+  config <- config %||% mcp_client_config()
+  servers <- read_mcp_config(config)
+  if (!is_string(server) || !server %in% names(servers)) {
+    error_unknown_mcp_server(server, servers, config)
+  }
+
+  McpConnection$new(servers[[server]], name = server, call = current_env())
+}
+
+error_unknown_mcp_server <- function(
+  server,
+  servers,
+  config,
+  call = caller_env()
+) {
+  cli::cli_abort(
+    c(
+      if (is_string(server)) {
+        "The configuration file has no server named {.val {server}}."
+      } else {
+        "{.arg server} must be a server name or a list configuring a server."
+      },
+      i = "Configuration file: {.file {config}}.",
+      i = if (length(servers) > 0) {
+        "Configured servers: {.val {names(servers)}}."
+      } else {
+        "The file configures no servers."
+      }
+    ),
+    call = call
+  )
+}
+
+McpConnection <- R6::R6Class(
+  "McpConnection",
+  cloneable = FALSE,
+  public = list(
+    name = NULL,
+
+    # `registered` connections belong to `mcp_tools()`.
+    initialize = function(
+      config,
+      name = NULL,
+      registered = FALSE,
+      call = caller_env()
+    ) {
+      private$ignore_tools <- mcp_ignore_tools(
+        config$ignore_tools %||% character(),
+        call = call
+      )
+      private$transport <- mcp_transport_open(config, call = call)
+      self$name <- name %||% self$info$name
+
+      private$registered <- registered
+      if (registered) {
+        the$mcp_servers[[name]] <- list(
+          connection = self,
+          call_tool = private$call_tool
+        )
+      }
+    },
+
+    tools_list = function() {
+      private$check_capability("tools", "tools/list")
+      tools <- mcp_request_list_all(private$transport, "tools/list", "tools")
+      tools <- mcp_filter_tools(tools, private$ignore_tools)
+      tools <- mcp_filter_header_tools(private$transport, tools)
+      mcp_tools_as_ellmer(
+        tools,
+        server = self$name,
+        call_tool = private$tool_caller()
+      )
+    },
+
+    resources_list = function() {
+      private$check_capability("resources", "resources/list")
+      mcp_request_list_all(private$transport, "resources/list", "resources")
+    },
+
+    resources_templates_list = function() {
+      private$check_capability("resources", "resources/templates/list")
+      mcp_request_list_all(
+        private$transport,
+        "resources/templates/list",
+        "resourceTemplates"
+      )
+    },
+
+    resources_read = function(uri) {
+      private$check_capability("resources", "resources/read")
+      result <- self$request("resources/read", list(uri = uri))
+      lapply(result$contents %||% list(), mcp_resource_contents_as_ellmer)
+    },
+
+    prompts_list = function() {
+      private$check_capability("prompts", "prompts/list")
+      mcp_request_list_all(private$transport, "prompts/list", "prompts")
+    },
+
+    prompts_get = function(name, ...) {
+      private$check_capability("prompts", "prompts/get")
+      params <- list(name = name)
+      arguments <- list2(...)
+      if (length(arguments) > 0) {
+        if (!is_named(arguments)) {
+          cli::cli_abort("Prompt arguments in {.arg ...} must be named.")
+        }
+        params$arguments <- arguments
+      }
+
+      result <- self$request("prompts/get", params)
+      lapply(result$messages %||% list(), mcp_prompt_message_as_ellmer)
+    },
+
+    request = function(method, params = NULL) {
+      if (!is_string(method)) {
+        cli::cli_abort("{.arg method} must be a single string.")
+      }
+      private$check_open()
+      # an empty list would be sent as a JSON array
+      if (length(params) == 0) {
+        params <- NULL
+      }
+
+      response <- mcp_request(private$transport, method, params)
+      mcp_response_result(response, method)
+    },
+
+    close = function() {
+      if (private$closed) {
+        return(invisible(FALSE))
+      }
+
+      private$closed <- TRUE
+      if (
+        private$registered &&
+          identical(the$mcp_servers[[self$name]]$connection, self)
+      ) {
+        the$mcp_servers[[self$name]] <- NULL
+      }
+      mcp_transport_close(private$transport)
+      invisible(TRUE)
+    }
+  ),
+
+  active = list(
+    info = function(value) private$server_field("info", value),
+    capabilities = function(value) private$server_field("capabilities", value),
+    instructions = function(value) private$server_field("instructions", value)
+  ),
+
+  private = list(
+    transport = NULL,
+    ignore_tools = character(),
+    registered = FALSE,
+    closed = FALSE,
+
+    finalize = function() {
+      try(self$close(), silent = TRUE)
+    },
+
+    server_field = function(field, value) {
+      if (!missing(value)) {
+        cli::cli_abort("{.field {field}} is read-only.", call = NULL)
+      }
+      private$transport$server[[field]]
+    },
+
+    check_open = function(call = caller_env()) {
+      if (!private$closed) {
+        return(invisible(TRUE))
+      }
+
+      cli::cli_abort(
+        c(
+          "This MCP connection is closed.",
+          i = "Open a new one with {.fun mcp_connection}."
+        ),
+        call = call
+      )
+    },
+
+    # The server's advertised capabilities say which requests it supports.
+    check_capability = function(capability, method, call = caller_env()) {
+      private$check_open(call = call)
+      if (capability %in% names(self$capabilities)) {
+        return(invisible(TRUE))
+      }
+
+      cli::cli_abort(
+        c(
+          "The MCP server doesn't advertise the {.field {capability}} \\
+           capability, so mcptools won't send {.field {method}}.",
+          i = "To send it anyway, use {.code $request(\"{method}\")}."
+        ),
+        call = call
+      )
+    },
+
+    call_tool = function(tool, arguments) {
+      private$check_open()
+      if (mcp_tool_ignored(tool, private$ignore_tools)) {
+        cli::cli_abort(
+          "MCP tool is ignored and cannot be called: {.val {tool}}."
+        )
+      }
+
+      params <- list(name = tool)
+      if (length(arguments) > 0) {
+        params$arguments <- arguments
+      }
+
+      response <- mcp_request(private$transport, "tools/call", params)
+      mcp_tool_result_as_ellmer(response)
+    },
+
+    # Tools from `mcp_tools()` call through its latest connection to the
+    # server, so tools from earlier calls keep working after it reconnects.
+    tool_caller = function() {
+      if (!private$registered) {
+        return(private$call_tool)
+      }
+
+      name <- self$name
+      own <- private$call_tool
+      function(tool, arguments) {
+        call_tool <- the$mcp_servers[[name]]$call_tool %||% own
+        call_tool(tool, arguments)
+      }
+    }
+  )
+)
+
+mcp_response_result <- function(response, method, call = caller_env()) {
+  if (is.null(response)) {
+    cli::cli_abort(
+      "The MCP server didn't respond to {.field {method}}.",
+      call = call
+    )
+  }
+
+  if (!is.null(response$error)) {
+    mcp_abort_jsonrpc_error(response$error, call = call)
+  }
+
+  response$result
+}
+
+mcp_resource_contents_as_ellmer <- function(contents) {
+  if (!is.null(contents$text)) {
+    return(ellmer::ContentText(text = contents$text))
+  }
+
+  mime_type <- contents$mimeType %||% ""
+  if (!is.null(contents$blob) && startsWith(mime_type, "image/")) {
+    return(ellmer::ContentImageInline(type = mime_type, data = contents$blob))
+  }
+
+  mcp_content_as_json_text(contents)
+}
+
+mcp_prompt_message_as_ellmer <- function(message) {
+  ellmer::Turn(message$role, list(mcp_content_as_ellmer(message$content)))
+}

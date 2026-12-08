@@ -1,0 +1,91 @@
+# mcp_connection() errors informatively for unknown servers
+
+    Code
+      mcp_connection(config = config_file)
+    Condition
+      Error in `mcp_connection()`:
+      ! `server` must be a server name or a list configuring a server.
+      i Configuration file: '<config>'.
+      i Configured servers: "alpha" and "beta".
+    Code
+      mcp_connection("gamma", config = config_file)
+    Condition
+      Error in `mcp_connection()`:
+      ! The configuration file has no server named "gamma".
+      i Configuration file: '<config>'.
+      i Configured servers: "alpha" and "beta".
+    Code
+      mcp_connection(1, config = config_file)
+    Condition
+      Error in `mcp_connection()`:
+      ! `server` must be a server name or a list configuring a server.
+      i Configuration file: '<config>'.
+      i Configured servers: "alpha" and "beta".
+    Code
+      mcp_connection("alpha", config = empty_file)
+    Condition
+      Error in `mcp_connection()`:
+      ! The configuration file has no server named "alpha".
+      i Configuration file: '<config>'.
+      i The file configures no servers.
+
+# connecting gets server details without listing anything
+
+    Code
+      conn$info <- list()
+    Condition
+      Error:
+      ! info is read-only.
+
+# `ignore_tools` applies to tools but not to raw requests
+
+    Code
+      conn$.__enclos_env__$private$call_tool("drop_me", list())
+    Condition
+      Error in `conn$.__enclos_env__$private$call_tool()`:
+      ! MCP tool is ignored and cannot be called: "drop_me".
+
+# prompts are listed and fetched as turns
+
+    Code
+      conn$prompts_get("review", "x <- 1")
+    Condition
+      Error in `conn$prompts_get()`:
+      ! Prompt arguments in `...` must be named.
+
+# methods check the server's capabilities, but $request() doesn't
+
+    Code
+      conn$prompts_list()
+    Condition
+      Error in `conn$prompts_list()`:
+      ! The MCP server doesn't advertise the prompts capability, so mcptools won't send prompts/list.
+      i To send it anyway, use `$request("prompts/list")`.
+    Code
+      conn$resources_read("file:///a.txt")
+    Condition
+      Error in `conn$resources_read()`:
+      ! The MCP server doesn't advertise the resources capability, so mcptools won't send resources/read.
+      i To send it anyway, use `$request("resources/read")`.
+
+# closed connections refuse requests
+
+    Code
+      conn$tools_list()
+    Condition
+      Error in `conn$tools_list()`:
+      ! This MCP connection is closed.
+      i Open a new one with `mcp_connection()`.
+    Code
+      conn$request("tools/list")
+    Condition
+      Error in `conn$request()`:
+      ! This MCP connection is closed.
+      i Open a new one with `mcp_connection()`.
+    Code
+      tools[[1]]()
+    Condition
+      Error in `call_tool()`:
+      ! This MCP connection is closed.
+      i Open a new one with `mcp_connection()`.
+

@@ -205,7 +205,7 @@ local_mcp_config <- function(name, server, env = parent.frame()) {
   withr::defer(
     {
       if (name %in% names(the$mcp_servers)) {
-        try(mcp_transport_close(the$mcp_servers[[name]]$transport))
+        try(the$mcp_servers[[name]]$connection$close())
       }
       the$mcp_servers <- old_servers
     },
@@ -213,6 +213,15 @@ local_mcp_config <- function(name, server, env = parent.frame()) {
   )
 
   config_file
+}
+
+connection_transport <- function(connection) {
+  connection$.__enclos_env__$private$transport
+}
+
+# The transport of the connection `mcp_tools()` opened to server `name`.
+registered_transport <- function(name) {
+  connection_transport(the$mcp_servers[[name]]$connection)
 }
 
 wait_for_mcp_http_server <- function(process, url, timeout = 30) {
@@ -280,6 +289,8 @@ unsupported_version_response <- function(req, message, supported) {
 local_modern_http_mock <- function(
   tools = NULL,
   handlers = list(),
+  capabilities = list(tools = named_list()),
+  instructions = NULL,
   env = parent.frame()
 ) {
   seen <- new.env(parent = emptyenv())
@@ -290,13 +301,14 @@ local_modern_http_mock <- function(
       inputSchema = list(type = "object", properties = named_list())
     ))
 
-  discover_result <- list(
+  discover_result <- drop_nulls(list(
     resultType = "complete",
     supportedVersions = list(latest_modern_protocol_version),
-    capabilities = list(tools = named_list()),
+    capabilities = capabilities,
+    instructions = instructions,
     ttlMs = 0,
     cacheScope = "public"
-  )
+  ))
   discover_result[["_meta"]] <- set_names(
     list(list(name = "modern", version = "1.0.0")),
     meta_server_info

@@ -631,14 +631,14 @@ test_that("mcp_tools() speaks the 2026-07-28 release to mcp_server() (stdio)", {
   )
 
   tools <- mcp_tools(config_file)
-  transport <- the$mcp_servers[["modern_stdio"]]$transport
+  transport <- registered_transport("modern_stdio")
 
   expect_equal(transport$protocol_version, latest_modern_protocol_version)
   expect_equal(transport$server$info$name, "R mcptools server")
   expect_named(transport$server$capabilities, "tools")
   expect_equal(tools[[1]]@name, "echo")
   expect_equal(
-    call_tool(text = "hi", server = "modern_stdio", tool = "echo"),
+    tools[[1]](text = "hi"),
     "echo: hi"
   )
 })
@@ -693,14 +693,14 @@ test_that("mcp_tools() falls back to the handshake with older stdio servers", {
     )
 
     tools <- mcp_tools(config_file)
-    transport <- the$mcp_servers[["legacy_stdio"]]$transport
+    transport <- registered_transport("legacy_stdio")
 
     expect_equal(transport$protocol_version, "2025-11-25")
     expect_equal(transport$server$info$name, "legacy")
     expect_equal(tools[[1]]@name, "echo")
     # requests to older servers carry no `_meta`
     expect_equal(
-      call_tool(text = "hi", server = "legacy_stdio", tool = "echo"),
+      tools[[1]](text = "hi"),
       "echo: hi"
     )
   }

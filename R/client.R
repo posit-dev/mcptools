@@ -1,11 +1,10 @@
 # This file implements R as the _client_.
 
 # tools ------------------------------------------------------------------------
-# each named entry is:
-# name: the name of the server (from the config)
-# transport: the MCP transport object
-# tools: a named list of tools
-# id: the next jsonrpc message id
+# The connections opened by `mcp_tools()`, named by server. Each entry is:
+# connection: the `McpConnection`
+# call_tool: the connection's function for calling a tool
+# tools: the ellmer tools from the connection
 the$mcp_servers <- list()
 
 #' R as a client: Define ellmer tools from MCP servers
@@ -28,6 +27,9 @@ the$mcp_servers <- list()
 #' This function implements R as an MCP _client_. To use R as an MCP _server_,
 #' i.e. to provide apps like Claude Desktop or Claude Code with access to
 #' R-based tools, see [mcp_server()].
+#'
+#' To work with one server directly, including its resources and prompts, see
+#' [mcp_connection()].
 #'
 #' @section Configuration:
 #'
@@ -135,8 +137,10 @@ the$mcp_servers <- list()
 #' `config` doesn't exist, an error.
 #'
 #' Each tool's `annotations` hold the server's title and hints, named as in
-#' [ellmer::tool_annotations()], and the tool's `_meta` as
-#' `annotations[["_meta"]]`. A result's `_meta` fields are merged into the
+#' [ellmer::tool_annotations()], the tool's `_meta` as
+#' `annotations[["_meta"]]`, and the name of the server it came from as
+#' `annotations$mcp_server`. Servers that don't advertise the tools capability
+#' contribute no tools. A result's `_meta` fields are merged into the
 #' [ellmer::ContentToolResult]'s `extra`, which the model doesn't see, so a
 #' server can set `_meta.display` to customize how shinychat shows the result.
 #'
@@ -253,17 +257,30 @@ error_no_mcp_config <- function(call) {
 
 add_mcp_server <- function(config, name, call = caller_env()) {
   if (name %in% names(the$mcp_servers)) {
-    mcp_transport_close(the$mcp_servers[[name]]$transport, call = call)
-    the$mcp_servers[[name]] <- NULL
+    the$mcp_servers[[name]]$connection$close()
   }
 
+  connection <- McpConnection$new(
+    config,
+    name = name,
+    registered = TRUE,
+    call = call
+  )
+
+  tools <- list()
+  if ("tools" %in% names(connection$capabilities)) {
+    tools <- connection$tools_list()
+  }
+  the$mcp_servers[[name]]$tools <- tools
+
+  the$mcp_servers[[name]]
+}
+
+# Starts a transport for one server's config and connects to the server.
+mcp_transport_open <- function(config, call = caller_env()) {
   transport <- mcp_transport(config, call = call)
   transport$capabilities <- mcp_config_capabilities(
     config$capabilities,
-    call = call
-  )
-  ignore_tools <- mcp_ignore_tools(
-    config$ignore_tools %||% character(),
     call = call
   )
 
@@ -282,12 +299,7 @@ add_mcp_server <- function(config, name, call = caller_env()) {
 
   # Fail gracefully if the process failed on startup (#82)
   tryCatch(
-    {
-      mcp_transport_connect(transport, call = call)
-      tools <- mcp_request_tools_list_all(transport, call = call)
-      tools <- mcp_filter_tools(tools, ignore_tools, call = call)
-      tools <- mcp_filter_header_tools(transport, tools)
-    },
+    mcp_transport_connect(transport, call = call),
     error = function(e) {
       if (
         identical(transport$type, "stdio") &&
@@ -307,16 +319,7 @@ add_mcp_server <- function(config, name, call = caller_env()) {
     }
   )
 
-  the$mcp_servers[[name]] <- list(
-    name = name,
-    type = transport$type,
-    transport = transport,
-    process = transport$process,
-    tools = tools,
-    ignore_tools = ignore_tools
-  )
-
-  the$mcp_servers[[name]]
+  transport
 }
 
 # transports -------------------------------------------------------------------
@@ -991,27 +994,34 @@ mcp_transport_store_initialize <- function(
   invisible(transport)
 }
 
-mcp_request_tools_list_all <- function(transport, call = caller_env()) {
-  tools <- list()
+# Sends a paginated list request, e.g. `tools/list`, and combines the `field`
+# entries of each page's result.
+mcp_request_list_all <- function(
+  transport,
+  method,
+  field,
+  call = caller_env()
+) {
+  items <- list()
   next_cursor <- NULL
   max_pages <- mcp_tools_list_max_pages()
 
   for (page in seq_len(max_pages)) {
     params <- if (!is.null(next_cursor)) list(cursor = next_cursor)
-    response <- mcp_request(transport, "tools/list", params, call = call)
+    response <- mcp_request(transport, method, params, call = call)
 
     if (!is.null(response$error)) {
       msg <- response$error$message
       cli::cli_abort(
         c(
-          "MCP tools/list failed.",
+          "MCP {method} failed.",
           if (!is.null(msg)) c(i = "Server message: {msg}.")
         ),
         call = call
       )
     }
 
-    tools <- c(tools, response$result$tools %||% list())
+    items <- c(items, response$result[[field]] %||% list())
     next_cursor <- response$result$nextCursor
 
     if (is.null(next_cursor) || !nzchar(next_cursor)) {
@@ -1020,15 +1030,15 @@ mcp_request_tools_list_all <- function(transport, call = caller_env()) {
 
     if (page == max_pages) {
       cli::cli_warn(c(
-        "MCP server returned more than {max_pages} pages of tools; stopping \\
-         pagination and using the tools collected so far.",
+        "MCP server returned more than {max_pages} pages for {.field {method}}; \\
+         stopping pagination and using the results collected so far.",
         i = "Set the {.envvar MCPTOOLS_TOOLS_LIST_MAX_PAGES} environment \\
              variable to raise the cap."
       ))
     }
   }
 
-  tools
+  items
 }
 
 mcp_tools_list_max_pages <- function() {
@@ -1184,33 +1194,31 @@ mcp_inherited_env_vars <- function() {
 # ellmer tools -----------------------------------------------------------------
 servers_as_ellmer_tools <- function() {
   unname(unlist(
-    lapply(the$mcp_servers, server_as_ellmer_tools),
+    lapply(the$mcp_servers, function(server) server$tools),
     recursive = FALSE
   ))
 }
 
-server_as_ellmer_tools <- function(server) {
-  tools <- server$tools
-
+# `call_tool` is a function of a tool name and a list of arguments that sends
+# `tools/call` and converts the result.
+mcp_tools_as_ellmer <- function(tools, server, call_tool) {
   tools_out <- list()
   for (i in seq_along(tools)) {
     tool <- tools[[i]]
     tool_arguments <- as_ellmer_types(tool)
-    tools_out[[i]] <- do.call(
-      ellmer::tool,
-      c(
-        list(
-          fun = tool_ref(
-            server = server$name,
-            tool = tool$name,
-            arguments = names(tool_arguments)
-          ),
-          description = tool$description,
-          arguments = tool_arguments,
-          name = tool$name,
-          annotations = mcp_tool_annotations_as_ellmer(tool)
-        )
-      )
+    annotations <- mcp_tool_annotations_as_ellmer(tool)
+    annotations$mcp_server <- server
+    tools_out[[i]] <- ellmer::tool(
+      fun = tool_ref(
+        call_tool = call_tool,
+        tool = tool$name,
+        arguments = names(tool_arguments)
+      ),
+      # optional in MCP, but required by ellmer
+      description = tool$description %||% "",
+      arguments = tool_arguments,
+      name = tool$name,
+      annotations = annotations
     )
   }
 
@@ -1359,10 +1367,10 @@ as_ellmer_type_from_schema <- function(prop_def, required) {
 }
 
 # the output of this function is the function that the ellmer tool will
-# reference. it has the "right" argument formals and carries along the server
-# and tool it's associated with; when the outputted function is called, it just
-# invokes the right tool from `the$mcp_servers` with the supplied arguments
-tool_ref <- function(server, tool, arguments) {
+# reference. it has the "right" argument formals and carries along the tool
+# it's associated with; when the outputted function is called, it just
+# passes the supplied arguments to `call_tool`
+tool_ref <- function(call_tool, tool, arguments) {
   f <- function() {}
   formals(f) <- setNames(
     rep(list(quote(expr = )), length(arguments)),
@@ -1373,45 +1381,12 @@ tool_ref <- function(server, tool, arguments) {
     {
       call_info <- match.call()
       tool_args <- lapply(call_info[-1], eval)
-      do.call(
-        call_tool,
-        c(tool_args, list(server = server_val, tool = tool_val))
-      )
+      call_tool(tool_val, tool_args)
     },
-    list(server_val = server, tool_val = tool)
+    list(tool_val = tool)
   )
 
   f
-}
-
-call_tool <- function(..., server, tool) {
-  mcp_check_tool_not_ignored(server, tool)
-
-  params <- list(name = tool)
-  arguments <- list(...)
-  if (length(arguments) > 0) {
-    params$arguments <- arguments
-  }
-
-  response <- mcp_request(
-    the$mcp_servers[[server]]$transport,
-    "tools/call",
-    params
-  )
-
-  mcp_tool_result_as_ellmer(response)
-}
-
-mcp_check_tool_not_ignored <- function(server, tool, call = caller_env()) {
-  ignore_tools <- the$mcp_servers[[server]]$ignore_tools %||% character()
-  if (!mcp_tool_ignored(tool, ignore_tools)) {
-    return(invisible(TRUE))
-  }
-
-  cli::cli_abort(
-    "MCP tool is ignored and cannot be called: {.val {tool}}.",
-    call = call
-  )
 }
 
 mcp_tool_result_as_ellmer <- function(response) {

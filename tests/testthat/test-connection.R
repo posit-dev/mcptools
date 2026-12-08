@@ -1,0 +1,301 @@
+modern_server <- list(url = "https://example.test/mcp")
+
+result_handler <- function(result) {
+  function(req, message) {
+    mock_json_response(req, jsonrpc_response(message$id, result))
+  }
+}
+
+methods_sent <- function(seen) {
+  vapply(seen$requests, function(r) r$body$method %||% "", character(1))
+}
+
+test_that("mcp_connection() errors informatively for unknown servers", {
+  config_file <- withr::local_tempfile(fileext = ".json")
+  jsonlite::write_json(
+    list(
+      mcpServers = list(
+        alpha = list(command = "alpha"),
+        beta = list(url = "https://example.test/mcp")
+      )
+    ),
+    config_file,
+    auto_unbox = TRUE
+  )
+  empty_file <- withr::local_tempfile(fileext = ".json")
+  writeLines('{"mcpServers": {}}', empty_file)
+
+  expect_snapshot(
+    error = TRUE,
+    {
+      mcp_connection(config = config_file)
+      mcp_connection("gamma", config = config_file)
+      mcp_connection(1, config = config_file)
+      mcp_connection("alpha", config = empty_file)
+    },
+    transform = function(x) {
+      x <- gsub(config_file, "<config>", x, fixed = TRUE)
+      gsub(empty_file, "<config>", x, fixed = TRUE)
+    }
+  )
+})
+
+test_that("connecting gets server details without listing anything", {
+  seen <- local_modern_http_mock(instructions = "Use the echo tool.")
+
+  conn <- mcp_connection(modern_server)
+
+  expect_equal(conn$name, "modern")
+  expect_equal(conn$info$name, "modern")
+  expect_named(conn$capabilities, "tools")
+  expect_equal(conn$instructions, "Use the echo tool.")
+  expect_equal(methods_sent(seen), "server/discover")
+  expect_snapshot(conn$info <- list(), error = TRUE)
+})
+
+test_that("$tools_list() returns ellmer tools that call the server", {
+  seen <- local_modern_http_mock(
+    tools = list(list(
+      name = "echo",
+      annotations = list(readOnlyHint = TRUE),
+      inputSchema = list(
+        type = "object",
+        properties = list(text = list(type = "string"))
+      )
+    )),
+    handlers = list("tools/call" = function(req, message) {
+      text <- paste("echo:", message$params$arguments$text)
+      result <- list(content = list(list(type = "text", text = text)))
+      mock_json_response(req, jsonrpc_response(message$id, result))
+    })
+  )
+  conn <- mcp_connection(modern_server)
+
+  tools <- conn$tools_list()
+
+  expect_length(tools, 1)
+  expect_equal(tools[[1]]@annotations$mcp_server, "modern")
+  expect_true(tools[[1]]@annotations$read_only_hint)
+  expect_equal(tools[[1]](text = "hi"), "echo: hi")
+})
+
+test_that("`ignore_tools` applies to tools but not to raw requests", {
+  local_modern_http_mock(
+    tools = list(
+      list(name = "keep", inputSchema = list(type = "object")),
+      list(name = "drop_me", inputSchema = list(type = "object"))
+    )
+  )
+  conn <- mcp_connection(c(modern_server, list(ignore_tools = "drop_*")))
+
+  tools <- conn$tools_list()
+  expect_equal(vapply(tools, function(t) t@name, character(1)), "keep")
+  expect_snapshot(
+    conn$.__enclos_env__$private$call_tool("drop_me", list()),
+    error = TRUE
+  )
+
+  listed <- conn$request("tools/list")$tools
+  expect_equal(
+    vapply(listed, function(t) t$name, character(1)),
+    c("keep", "drop_me")
+  )
+  called <- conn$request("tools/call", list(name = "drop_me"))
+  expect_equal(called$content[[1]]$text, "ok")
+})
+
+test_that("resources are listed and read", {
+  page <- function(req, message) {
+    if (is.null(message$params$cursor)) {
+      result <- list(
+        resources = list(list(uri = "file:///a.txt", name = "a")),
+        nextCursor = "2"
+      )
+    } else {
+      result <- list(resources = list(list(uri = "file:///b.png", name = "b")))
+    }
+    mock_json_response(req, jsonrpc_response(message$id, result))
+  }
+  local_modern_http_mock(
+    capabilities = list(resources = named_list()),
+    handlers = list(
+      "resources/list" = page,
+      "resources/templates/list" = result_handler(list(
+        resourceTemplates = list(list(
+          uriTemplate = "repos/{owner}/{repo}",
+          name = "repo"
+        ))
+      )),
+      "resources/read" = result_handler(list(
+        contents = list(
+          list(uri = "file:///a.txt", mimeType = "text/plain", text = "hello"),
+          list(uri = "file:///b.png", mimeType = "image/png", blob = "abc"),
+          list(
+            uri = "file:///c.bin",
+            mimeType = "application/zip",
+            blob = "xyz"
+          )
+        )
+      ))
+    )
+  )
+  conn <- mcp_connection(modern_server)
+
+  resources <- conn$resources_list()
+  expect_equal(
+    vapply(resources, function(r) r$uri, character(1)),
+    c("file:///a.txt", "file:///b.png")
+  )
+  expect_equal(
+    conn$resources_templates_list()[[1]]$uriTemplate,
+    "repos/{owner}/{repo}"
+  )
+
+  contents <- conn$resources_read("file:///a.txt")
+  expect_s3_class(contents[[1]], "ellmer::ContentText")
+  expect_equal(contents[[1]]@text, "hello")
+  expect_s3_class(contents[[2]], "ellmer::ContentImageInline")
+  expect_equal(contents[[2]]@data, "abc")
+  expect_match(contents[[3]]@text, "application/zip", fixed = TRUE)
+})
+
+test_that("prompts are listed and fetched as turns", {
+  seen <- local_modern_http_mock(
+    capabilities = list(prompts = named_list()),
+    handlers = list(
+      "prompts/list" = result_handler(list(
+        prompts = list(list(name = "review"))
+      )),
+      "prompts/get" = result_handler(list(
+        messages = list(
+          list(
+            role = "user",
+            content = list(type = "text", text = "Review this code.")
+          ),
+          list(
+            role = "assistant",
+            content = list(type = "text", text = "Sure.")
+          )
+        )
+      ))
+    )
+  )
+  conn <- mcp_connection(modern_server)
+
+  expect_equal(conn$prompts_list()[[1]]$name, "review")
+
+  turns <- conn$prompts_get("review", code = "x <- 1")
+  expect_length(turns, 2)
+  expect_equal(turns[[1]]@role, "user")
+  expect_equal(turns[[1]]@contents[[1]]@text, "Review this code.")
+  expect_equal(turns[[2]]@role, "assistant")
+
+  get <- seen$requests[[length(seen$requests)]]$body
+  expect_equal(get$params$name, "review")
+  expect_equal(get$params$arguments, list(code = "x <- 1"))
+
+  expect_snapshot(conn$prompts_get("review", "x <- 1"), error = TRUE)
+})
+
+test_that("methods check the server's capabilities, but $request() doesn't", {
+  seen <- local_modern_http_mock(
+    handlers = list("prompts/list" = result_handler(list(prompts = list())))
+  )
+  conn <- mcp_connection(modern_server)
+
+  expect_snapshot(error = TRUE, {
+    conn$prompts_list()
+    conn$resources_read("file:///a.txt")
+  })
+  expect_equal(methods_sent(seen), "server/discover")
+
+  expect_equal(conn$request("prompts/list"), list(prompts = list()))
+})
+
+test_that("$request() raises the server's errors", {
+  local_modern_http_mock(
+    handlers = list("completion/complete" = function(req, message) {
+      mock_json_response(
+        req,
+        jsonrpc_response(
+          message$id,
+          error = list(code = -32601, message = "Method not found")
+        )
+      )
+    })
+  )
+  conn <- mcp_connection(modern_server)
+
+  expect_error(
+    conn$request("completion/complete", list()),
+    class = "mcptools_jsonrpc_error"
+  )
+})
+
+test_that("closed connections refuse requests", {
+  local_modern_http_mock()
+  conn <- mcp_connection(modern_server)
+  tools <- conn$tools_list()
+
+  expect_true(conn$close())
+  expect_false(conn$close())
+  expect_snapshot(error = TRUE, {
+    conn$tools_list()
+    conn$request("tools/list")
+    tools[[1]]()
+  })
+})
+
+test_that("mcp_tools() leaves connections opened by callers alone", {
+  local_modern_http_mock()
+  config_file <- local_mcp_config("modern", modern_server)
+  conn <- mcp_connection("modern", config = config_file)
+
+  mcp_tools(config_file)
+  mcp_tools(config_file)
+
+  expect_length(conn$tools_list(), 1)
+})
+
+test_that("tools from earlier mcp_tools() calls use its latest connection", {
+  local_modern_http_mock()
+  config_file <- local_mcp_config("modern", modern_server)
+
+  old_tools <- mcp_tools(config_file)
+  old_connection <- the$mcp_servers$modern$connection
+  mcp_tools(config_file)
+
+  expect_false(identical(the$mcp_servers$modern$connection, old_connection))
+  expect_equal(old_tools[[1]](), "ok")
+})
+
+test_that("mcp_tools() skips servers without the tools capability", {
+  seen <- local_modern_http_mock(capabilities = list(prompts = named_list()))
+  config_file <- local_mcp_config("modern", modern_server)
+
+  expect_equal(mcp_tools(config_file), list())
+  expect_equal(methods_sent(seen), "server/discover")
+})
+
+test_that("mcp_connection() works with mcp_server() (stdio)", {
+  skip_on_cran()
+
+  server_expr <- sprintf(
+    "%s; mcptools::mcp_server(tools = %s, session_tools = FALSE)",
+    mcptools_load_expr(),
+    shQuote(local_echo_tools_file())
+  )
+  conn <- mcp_connection(list(
+    command = rscript_binary(),
+    args = c("-e", server_expr)
+  ))
+  withr::defer(conn$close())
+
+  expect_equal(conn$name, "R mcptools server")
+  tools <- conn$tools_list()
+  expect_equal(tools[[1]](text = "hi"), "echo: hi")
+
+  process <- connection_transport(conn)$process
+  conn$close()
+  expect_false(process$is_alive())
+})
