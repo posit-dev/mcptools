@@ -281,7 +281,9 @@ handle_http_request <- function(req) {
     return(http_forbidden("Invalid Origin"))
   }
 
-  if (!validate_http_protocol_version(req)) {
+  # POST checks the version itself, since modern requests report an
+  # unsupported version as a JSON-RPC error
+  if (req$REQUEST_METHOD != "POST" && !validate_http_protocol_version(req)) {
     return(http_bad_request("Invalid or unsupported MCP-Protocol-Version"))
   }
 
@@ -400,6 +402,21 @@ handle_http_post <- function(req) {
     return(http_bad_request("Invalid JSON"))
   }
 
+  if (is_modern_request(data)) {
+    return(handle_http_modern_post(data, req))
+  }
+
+  # a modern version header without a modern body is missing its `_meta`
+  if (is_modern_protocol_version(req$HTTP_MCP_PROTOCOL_VERSION)) {
+    return(http_modern_response(
+      missing_meta_error(data$id, meta_protocol_version)
+    ))
+  }
+
+  if (!validate_http_protocol_version(req)) {
+    return(http_bad_request("Invalid or unsupported MCP-Protocol-Version"))
+  }
+
   if (is.null(data$id)) {
     result <- handle_http_notification_or_response(data)
     return(list(
@@ -443,7 +460,8 @@ handle_http_notification_or_response <- function(data) {
 
 http_message_protocol_version <- function(data, req) {
   if (identical(data$method, "initialize")) {
-    client_version <- data$params$protocolVersion %||% latest_protocol_version
+    client_version <- data$params$protocolVersion %||%
+      latest_legacy_protocol_version
     return(negotiate_protocol_version(client_version))
   }
 
@@ -452,12 +470,13 @@ http_message_protocol_version <- function(data, req) {
 
 handle_http_request_message <- function(
   data,
-  protocol_version = the$protocol_version %||% latest_protocol_version
+  protocol_version = the$protocol_version %||% latest_legacy_protocol_version
 ) {
   if (data$method == "initialize") {
     # while protocolVersion is required per spec,
     # we fall back rather than erroring
-    client_version <- data$params$protocolVersion %||% latest_protocol_version
+    client_version <- data$params$protocolVersion %||%
+      latest_legacy_protocol_version
     negotiated <- negotiate_protocol_version(client_version)
     the$protocol_version <- negotiated
     return(jsonrpc_response(data$id, capabilities(negotiated)))
@@ -473,31 +492,216 @@ handle_http_request_message <- function(
     # message to whichever process runs the tool. Set server-side, so a client
     # cannot clear it. stdio leaves it unset (fetches its own machine freely).
     data$restrictFetch <- TRUE
-    tool_name <- data$params$name
-    if (
-      !the$sessions_enabled ||
-        tool_name %in% c("list_r_sessions", "select_r_session") ||
-        !ensure_session_connection()
-    ) {
-      prepared <- append_tool_fn(data)
-      if (inherits(prepared, "jsonrpc_error")) {
-        return(prepared)
-      }
-      return(execute_tool_call(prepared))
-    } else {
-      prepared <- append_tool_fn(data)
-      if (inherits(prepared, "jsonrpc_error")) {
-        return(prepared)
-      }
-
-      return(forward_request(data))
-    }
+    return(call_server_tool(data))
   } else {
     return(jsonrpc_response(
       data$id,
       error = list(code = -32601, message = "Method not found")
     ))
   }
+}
+
+call_server_tool <- function(data) {
+  if (
+    !the$sessions_enabled ||
+      data$params$name %in% c("list_r_sessions", "select_r_session") ||
+      !ensure_session_connection()
+  ) {
+    prepared <- append_tool_fn(data)
+    if (inherits(prepared, "jsonrpc_error")) {
+      return(prepared)
+    }
+    return(execute_tool_call(prepared))
+  }
+
+  forward_request(data)
+}
+
+# modern requests --------------------------------------------------------------
+# From the 2026-07-28 release, there's no handshake: each request carries its
+# protocol version and client capabilities in `_meta` and is served on its own.
+is_modern_request <- function(data) {
+  version <- request_protocol_version(data)
+  # a legacy version in `_meta` is served like any other legacy request
+  !is.null(version) && !isTRUE(version %in% legacy_protocol_versions)
+}
+
+request_protocol_version <- function(data) {
+  if (!is.list(data) || !is.list(data$params)) {
+    return(NULL)
+  }
+
+  meta <- data$params[["_meta"]]
+  if (!is.list(meta)) {
+    return(NULL)
+  }
+
+  meta[[meta_protocol_version]]
+}
+
+# Returns the HTTP status alongside the JSON-RPC response, since modern
+# requests over HTTP report some errors with a 4xx status. `req` is the HTTP
+# request, or `NULL` on stdio.
+handle_modern_request <- function(data, req = NULL) {
+  id <- data$id
+  meta <- data$params[["_meta"]]
+  version <- meta[[meta_protocol_version]]
+
+  if (!is_string(data$method)) {
+    return(modern_error(id, -32600, "Invalid Request"))
+  }
+
+  if (!is.null(req)) {
+    mismatch <- http_header_mismatch(data, req)
+    if (!is.null(mismatch)) {
+      return(modern_error(id, -32020, mismatch))
+    }
+  }
+
+  if (!is_modern_protocol_version(version)) {
+    return(modern_error(
+      id,
+      -32022,
+      "Unsupported protocol version",
+      data = list(
+        supported = as.list(supported_protocol_versions),
+        requested = version
+      )
+    ))
+  }
+
+  if (!is.list(meta[[meta_client_capabilities]])) {
+    return(missing_meta_error(id, meta_client_capabilities))
+  }
+
+  response <- switch(
+    data$method,
+    "server/discover" = jsonrpc_response(id, discover_result()),
+    "tools/list" = jsonrpc_response(
+      id,
+      c(
+        list(tools = get_mcptools_tools_as_json(version)),
+        cache_fields()
+      )
+    ),
+    "tools/call" = {
+      name <- data$params$name
+      if (!is_string(name) || !name %in% names(get_mcptools_tools())) {
+        return(list(
+          status = 200L,
+          body = jsonrpc_response(
+            id,
+            error = list(code = -32602, message = paste("Unknown tool:", name))
+          )
+        ))
+      }
+      data$protocolVersion <- version
+      # see the comment in handle_http_request_message()
+      if (!is.null(req)) {
+        data$restrictFetch <- TRUE
+      }
+      call_server_tool(data)
+    },
+    return(list(
+      status = 404L,
+      body = jsonrpc_response(
+        id,
+        error = list(code = -32601, message = "Method not found")
+      )
+    ))
+  )
+
+  if (!is.null(response$result)) {
+    response$result$resultType <- "complete"
+    response$result[["_meta"]][[meta_server_info]] <- server_info()
+  }
+
+  list(status = 200L, body = response)
+}
+
+handle_http_modern_post <- function(data, req) {
+  if (is.null(data$id)) {
+    return(list(
+      status = 202L,
+      headers = list("Content-Type" = "application/json"),
+      body = ""
+    ))
+  }
+
+  http_modern_response(handle_modern_request(data, req = req))
+}
+
+http_modern_response <- function(res) {
+  list(
+    status = res$status,
+    headers = list("Content-Type" = "application/json"),
+    body = to_json(res$body)
+  )
+}
+
+missing_meta_error <- function(id, field) {
+  modern_error(id, -32602, paste("Missing", field, "in `_meta`"))
+}
+
+modern_error <- function(id, code, message, data = NULL) {
+  list(
+    status = 400L,
+    body = jsonrpc_response(
+      id,
+      error = drop_nulls(list(code = code, message = message, data = data))
+    )
+  )
+}
+
+# Returns a message describing the first header that doesn't match the body,
+# or `NULL` if they all match.
+http_header_mismatch <- function(data, req) {
+  expected <- list(
+    "MCP-Protocol-Version" = request_protocol_version(data),
+    "Mcp-Method" = data$method
+  )
+  if (data$method %in% c("tools/call", "prompts/get")) {
+    expected[["Mcp-Name"]] <- data$params$name
+  } else if (identical(data$method, "resources/read")) {
+    expected[["Mcp-Name"]] <- data$params$uri
+  }
+
+  for (name in names(expected)) {
+    key <- paste0("HTTP_", toupper(gsub("-", "_", name, fixed = TRUE)))
+    value <- req[[key]]
+    if (identical(name, "Mcp-Name")) {
+      value <- decode_header_value(value)
+    }
+
+    if (is.null(value)) {
+      return(sprintf("Header mismatch: missing %s header", name))
+    }
+    if (!identical(value, expected[[name]])) {
+      return(sprintf(
+        "Header mismatch: %s header doesn't match the request body",
+        name
+      ))
+    }
+  }
+
+  NULL
+}
+
+discover_result <- function() {
+  c(
+    list(
+      supportedVersions = as.list(supported_protocol_versions),
+      capabilities = server_capabilities(),
+      instructions = server_instructions
+    ),
+    cache_fields()
+  )
+}
+
+# Required on discover and list results; a TTL of 0 asks clients not to reuse
+# the result.
+cache_fields <- function() {
+  list(ttlMs = 0L, cacheScope = "public")
 }
 
 handle_message_from_client <- function(line) {
@@ -533,10 +737,20 @@ handle_message_from_client <- function(line) {
 
   # If we made it here, it's valid JSON
 
+  if (is_modern_request(data)) {
+    if (!is.null(data$id)) {
+      res <- handle_modern_request(data)$body
+      logcat(c("FROM SERVER: ", to_json(res)))
+      cat_json(res)
+    }
+    return()
+  }
+
   if (data$method == "initialize") {
     # while protocolVersion is required per spec,
     # we fall back rather than erroring
-    client_version <- data$params$protocolVersion %||% latest_protocol_version
+    client_version <- data$params$protocolVersion %||%
+      latest_legacy_protocol_version
     negotiated <- negotiate_protocol_version(client_version)
     the$protocol_version <- negotiated
     res <- jsonrpc_response(data$id, capabilities(negotiated))
@@ -755,37 +969,43 @@ cat_json <- function(x) {
   nanonext::write_stdout(to_json(x))
 }
 
-capabilities <- function(protocol_version = latest_protocol_version) {
+capabilities <- function(protocol_version = latest_legacy_protocol_version) {
   res <- list(
     protocolVersion = protocol_version,
-    capabilities = list(
-      # logging = named_list(),
-      prompts = named_list(
-        listChanged = FALSE
-      ),
-      resources = named_list(
-        subscribe = FALSE,
-        listChanged = FALSE
-      ),
-      tools = named_list(
-        listChanged = FALSE
-      )
-    ),
-    serverInfo = list(
-      name = "R mcptools server",
-      version = "0.0.1"
-    )
+    capabilities = server_capabilities(),
+    serverInfo = server_info()
   )
 
   # `instructions` was introduced in protocol version 2025-03-26
   if (protocol_version_gte(protocol_version, "2025-03-26")) {
-    res$instructions <- "This provides information about a running R session."
+    res$instructions <- server_instructions
   }
 
   res
 }
 
-tool_as_json <- function(tool, protocol_version = latest_protocol_version) {
+server_capabilities <- function() {
+  list(
+    # logging = named_list(),
+    tools = named_list(
+      listChanged = FALSE
+    )
+  )
+}
+
+server_info <- function() {
+  list(
+    name = "R mcptools server",
+    version = "0.0.1"
+  )
+}
+
+server_instructions <- "This provides information about a running R session."
+
+tool_as_json <- function(
+  tool,
+  protocol_version = latest_legacy_protocol_version
+) {
   dummy_provider <- ellmer::Provider("dummy", "dummy", "dummy")
 
   as_json <- getNamespace("ellmer")[["as_json"]]
@@ -887,7 +1107,7 @@ append_tool_fn <- function(data) {
 
   data$protocolVersion <- data$protocolVersion %||%
     the$protocol_version %||%
-    latest_protocol_version
+    latest_legacy_protocol_version
   data$tool <- get_mcptools_tools()[[tool_name]]
   data
 }

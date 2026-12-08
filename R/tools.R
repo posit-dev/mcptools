@@ -279,7 +279,7 @@ get_mcptools_tools <- function() {
 }
 
 get_mcptools_tools_as_json <- function(
-  protocol_version = the$protocol_version %||% latest_protocol_version
+  protocol_version = the$protocol_version %||% latest_legacy_protocol_version
 ) {
   tools <- lapply(
     unname(get_mcptools_tools()),

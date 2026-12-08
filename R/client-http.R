@@ -79,11 +79,20 @@ mcp_transport_http_send <- function(
   }
 
   if (status >= 400L) {
+    # Servers on the 2026-07-28 release send some errors with a 4xx status
+    if (expect_response && status < 500L) {
+      response <- mcp_transport_http_error_body(resp)
+      if (!is.null(response)) {
+        return(response)
+      }
+    }
+
     cli::cli_abort(
       c(
         "MCP HTTP request failed.",
         i = "Status: {.val {status}}."
       ),
+      class = if (status < 500L) "mcptools_http_client_error",
       call = call
     )
   }
@@ -157,7 +166,7 @@ mcp_transport_http_request <- function(transport, message) {
   req <- httr2::req_method(req, "POST")
   req <- httr2::req_body_json(req, message, auto_unbox = TRUE)
   req <- httr2::req_headers(req, Accept = "application/json, text/event-stream")
-  req <- mcp_transport_http_headers(req, transport)
+  req <- mcp_transport_http_headers(req, transport, message)
   req <- mcp_req_no_error(req)
   mcp_req_timeout(req, transport$timeout)
 }
@@ -288,7 +297,7 @@ mcp_transport_http_close <- function(transport, call = caller_env()) {
   invisible(TRUE)
 }
 
-mcp_transport_http_headers <- function(req, transport) {
+mcp_transport_http_headers <- function(req, transport, message = NULL) {
   headers <- transport$headers
   token <- transport$oauth_token
 
@@ -300,12 +309,20 @@ mcp_transport_http_headers <- function(req, transport) {
     headers[["Authorization"]] <- paste("Bearer", token$access_token)
   }
 
-  if (!is.null(transport$session_id)) {
-    headers[["MCP-Session-Id"]] <- transport$session_id
-  }
+  # Modern messages carry their own version in `_meta`; legacy ones use the
+  # version agreed in the handshake.
+  version <- message$params[["_meta"]][[meta_protocol_version]]
+  if (!is.null(version)) {
+    headers[["MCP-Protocol-Version"]] <- version
+    headers <- c(headers, mcp_message_headers(transport, message))
+  } else {
+    if (!is.null(transport$session_id)) {
+      headers[["MCP-Session-Id"]] <- transport$session_id
+    }
 
-  if (!is.null(transport$protocol_version)) {
-    headers[["MCP-Protocol-Version"]] <- transport$protocol_version
+    if (!is.null(transport$protocol_version)) {
+      headers[["MCP-Protocol-Version"]] <- transport$protocol_version
+    }
   }
 
   if (length(headers) == 0) {
@@ -571,5 +588,236 @@ mcp_client_handle_server_request <- function(message) {
   jsonrpc_response(
     message$id,
     error = list(code = -32601, message = "Method not found")
+  )
+}
+
+# Returns the JSON-RPC error in the body of an HTTP error response, or `NULL`
+# if the body isn't one.
+mcp_transport_http_error_body <- function(resp) {
+  text <- tryCatch(
+    rawToChar(mcp_transport_http_read_raw(resp)),
+    error = function(err) ""
+  )
+  if (!nzchar(text)) {
+    return(NULL)
+  }
+
+  mcp_log_json_text("FROM SERVER: ", text)
+  parsed <- tryCatch(jsonlite::parse_json(text), error = function(err) NULL)
+  if (
+    !is.list(parsed) ||
+      !identical(parsed$jsonrpc, "2.0") ||
+      !is.numeric(parsed$error$code)
+  ) {
+    return(NULL)
+  }
+
+  parsed
+}
+
+# client protocol: 2026-07-28 request headers ----------------------------------
+# Modern requests mirror parts of the body into headers, so that proxies can
+# route requests without reading the body.
+mcp_message_headers <- function(transport, message) {
+  headers <- c("Mcp-Method" = message$method)
+
+  name <- switch(
+    message$method,
+    "tools/call" = ,
+    "prompts/get" = message$params$name,
+    "resources/read" = message$params$uri
+  )
+  if (is_string(name)) {
+    headers[["Mcp-Name"]] <- encode_header_value(name)
+  }
+
+  if (identical(message$method, "tools/call")) {
+    headers <- c(headers, mcp_tool_param_headers(transport, message$params))
+  }
+
+  headers
+}
+
+# Tools can ask for some arguments to be mirrored into `Mcp-Param-*` headers by
+# marking them with `x-mcp-header`; see mcp_filter_header_tools().
+mcp_tool_param_headers <- function(transport, params) {
+  headers <- character()
+  if (!is_string(params$name)) {
+    return(headers)
+  }
+
+  for (param in transport$tool_param_headers[[params$name]]) {
+    value <- mcp_list_path(params$arguments, param$path)
+    if (!is.atomic(value) || length(value) != 1 || is.na(value)) {
+      next
+    }
+
+    headers[[paste0("Mcp-Param-", param$header)]] <-
+      encode_header_value(mcp_header_param_string(value))
+  }
+
+  headers
+}
+
+mcp_list_path <- function(x, path) {
+  for (step in path) {
+    if (!is.list(x)) {
+      return(NULL)
+    }
+    x <- x[[step]]
+  }
+
+  x
+}
+
+mcp_header_param_string <- function(value) {
+  if (is.logical(value)) {
+    return(if (value) "true" else "false")
+  }
+
+  if (is.numeric(value)) {
+    return(format(value, scientific = FALSE, trim = TRUE))
+  }
+
+  as.character(value)
+}
+
+# Clients talking to modern servers over HTTP must leave out tools with invalid
+# `x-mcp-header` markings. The valid markings are kept on the transport so
+# that tool calls can send the matching headers.
+mcp_filter_header_tools <- function(transport, tools) {
+  if (
+    !identical(transport$type, "http") ||
+      !is_modern_protocol_version(transport$protocol_version)
+  ) {
+    return(tools)
+  }
+
+  transport$tool_param_headers <- list()
+  keep <- rep(TRUE, length(tools))
+
+  for (i in seq_along(tools)) {
+    tool <- tools[[i]]
+    params <- tryCatch(
+      mcp_tool_header_params(tool$inputSchema),
+      mcptools_invalid_header_param = function(err) err
+    )
+
+    if (inherits(params, "error")) {
+      keep[[i]] <- FALSE
+      cli::cli_warn(c(
+        "Skipping MCP tool {.val {tool$name}}.",
+        i = "{conditionMessage(params)}"
+      ))
+      next
+    }
+
+    if (length(params) > 0 && is_string(tool$name)) {
+      transport$tool_param_headers[[tool$name]] <- params
+    }
+  }
+
+  tools[keep]
+}
+
+# Returns each `x-mcp-header` marking in an input schema as a list with the
+# path to the marked argument and the header name.
+mcp_tool_header_params <- function(schema, call = caller_env()) {
+  params <- mcp_schema_header_params(schema, call = call)
+
+  headers <- tolower(vapply(params, function(p) p$header, character(1)))
+  if (anyDuplicated(headers)) {
+    mcp_abort_header_param(
+      "{.field x-mcp-header} values must be unique.",
+      call = call
+    )
+  }
+
+  params
+}
+
+# Markings are only valid on properties reached from the root through
+# `properties` alone, i.e. not through `items`, `oneOf`, `$ref`, and so on.
+mcp_schema_header_params <- function(
+  node,
+  path = character(),
+  reachable = TRUE,
+  is_property = FALSE,
+  call = caller_env()
+) {
+  if (!is.list(node)) {
+    return(list())
+  }
+
+  keys <- names(node) %||% rep("", length(node))
+  params <- list()
+  for (i in seq_along(node)) {
+    key <- keys[[i]]
+
+    if (identical(key, "x-mcp-header")) {
+      if (!reachable || !is_property) {
+        mcp_abort_header_param(
+          "{.field x-mcp-header} can only mark properties reached through \\
+           {.field properties} alone.",
+          call = call
+        )
+      }
+      params <- c(params, list(mcp_header_param(node, path, call = call)))
+    } else if (identical(key, "properties") && is_named(node[[i]])) {
+      for (name in names(node[[i]])) {
+        params <- c(
+          params,
+          mcp_schema_header_params(
+            node[[i]][[name]],
+            c(path, name),
+            reachable = reachable,
+            is_property = TRUE,
+            call = call
+          )
+        )
+      }
+    } else {
+      params <- c(
+        params,
+        mcp_schema_header_params(node[[i]], path, reachable = FALSE, call = call)
+      )
+    }
+  }
+
+  params
+}
+
+mcp_header_param <- function(property, path, call = caller_env()) {
+  header <- property[["x-mcp-header"]]
+  name <- path[[length(path)]]
+
+  if (!is_string(header) || !grepl(header_name_pattern, header)) {
+    mcp_abort_header_param(
+      "{.field x-mcp-header} for {.field {name}} isn't a valid header name.",
+      call = call
+    )
+  }
+
+  type <- setdiff(unlist(property$type), "null")
+  if (length(type) != 1 || !type %in% c("string", "integer", "boolean")) {
+    mcp_abort_header_param(
+      "{.field x-mcp-header} can only mark string, integer, or boolean \\
+       properties, but {.field {name}} isn't one.",
+      call = call
+    )
+  }
+
+  list(path = path, header = header)
+}
+
+# HTTP header field names (RFC 9110 tokens)
+header_name_pattern <- "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+
+mcp_abort_header_param <- function(message, call = caller_env()) {
+  cli::cli_abort(
+    message,
+    class = "mcptools_invalid_header_param",
+    call = call,
+    .envir = parent.frame()
   )
 }

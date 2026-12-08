@@ -1,5 +1,16 @@
 # mcptools (development version)
 
+* `mcp_tools()` and `mcp_server()` support the 2026-07-28 MCP release
+  alongside earlier ones (#123). `mcp_tools()` first asks each server which
+  release it speaks with `server/discover` and falls back to the `initialize`
+  handshake for servers that predate it. Older stdio servers that never reply
+  to `server/discover` delay connecting by up to 10 seconds. `mcp_server()`
+  answers requests from either kind of client, and advertises only the tools
+  capability.
+
+* `mcp_tools()` writes each stdio server's stderr to a temporary file, so
+  servers that log heavily keep responding.
+
 * `mcp_tools()` tools now carry annotations along with the
   tool's `_meta` as `annotations[["_meta"]]`. When a result has `_meta`, the
   tool returns a `ContentToolResult` with its fields merged into `extra`, so

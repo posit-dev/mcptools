@@ -603,3 +603,167 @@ test_that("stdio transport respects `timeout`", {
     2L
   )
 })
+
+test_that("stdio servers that write a lot to stderr don't stall", {
+  skip_on_cran()
+  transport <- local_stdio_mock_transport(timeout = 10)
+
+  response <- mcp_transport_stdio_send(
+    transport,
+    stdio_mock_request(1L, stderr = 200000)
+  )
+
+  expect_equal(response$result$id, 1L)
+})
+
+# roundtrips with mcptools' own server -----------------------------------------
+test_that("mcp_tools() speaks the 2026-07-28 release to mcp_server() (stdio)", {
+  skip_on_cran()
+
+  server_expr <- sprintf(
+    "%s; mcptools::mcp_server(tools = %s, session_tools = FALSE)",
+    mcptools_load_expr(),
+    shQuote(local_echo_tools_file())
+  )
+  config_file <- local_mcp_config(
+    "modern_stdio",
+    list(command = rscript_binary(), args = c("-e", server_expr))
+  )
+
+  tools <- mcp_tools(config_file)
+  transport <- the$mcp_servers[["modern_stdio"]]$transport
+
+  expect_equal(transport$protocol_version, latest_modern_protocol_version)
+  expect_equal(transport$server$info$name, "R mcptools server")
+  expect_named(transport$server$capabilities, "tools")
+  expect_equal(tools[[1]]@name, "echo")
+  expect_equal(
+    call_tool(text = "hi", server = "modern_stdio", tool = "echo"),
+    "echo: hi"
+  )
+})
+
+test_that("the handshake still works with mcp_server()", {
+  skip_on_cran()
+
+  server_expr <- sprintf(
+    "%s; mcptools::mcp_server(tools = %s, session_tools = FALSE)",
+    mcptools_load_expr(),
+    shQuote(local_echo_tools_file())
+  )
+  transport <- mcp_transport_stdio(list(
+    command = rscript_binary(),
+    args = c("-e", server_expr)
+  ))
+  withr::defer(mcp_transport_stdio_close(transport))
+
+  initialize <- mcp_transport_request(
+    transport,
+    mcp_request_initialize(id = mcp_next_id(transport))
+  )
+  mcp_transport_store_initialize(transport, initialize)
+  mcp_transport_notify(transport, mcp_request_initialized())
+  response <- mcp_request(
+    transport,
+    "tools/call",
+    list(name = "echo", arguments = list(text = "hi"))
+  )
+
+  expect_equal(transport$protocol_version, latest_legacy_protocol_version)
+  expect_equal(response$result$content[[1]]$text, "echo: hi")
+  expect_null(response$result$resultType)
+})
+
+# falling back to the handshake ------------------------------------------------
+test_that("mcp_tools() falls back to the handshake with older stdio servers", {
+  skip_on_cran()
+
+  for (mode in c("method-not-found", "invalid-params", "silent")) {
+    config_file <- local_mcp_config(
+      "legacy_stdio",
+      list(
+        command = rscript_binary(),
+        args = c(
+          "--vanilla",
+          test_path("fixtures", "stdio-legacy-server.R"),
+          mode
+        ),
+        timeout = 2
+      )
+    )
+
+    tools <- mcp_tools(config_file)
+    transport <- the$mcp_servers[["legacy_stdio"]]$transport
+
+    expect_equal(transport$protocol_version, "2025-11-25")
+    expect_equal(transport$server$info$name, "legacy")
+    expect_equal(tools[[1]]@name, "echo")
+    # requests to older servers carry no `_meta`
+    expect_equal(
+      call_tool(text = "hi", server = "legacy_stdio", tool = "echo"),
+      "echo: hi"
+    )
+  }
+})
+
+# results from modern servers --------------------------------------------------
+test_that("results that need input or have unknown types are errors", {
+  expect_snapshot(error = TRUE, {
+    mcp_check_result_type(list(result = list(resultType = "input_required")))
+    mcp_check_result_type(list(result = list(resultType = "other")))
+  })
+  expect_no_error(mcp_check_result_type(list(
+    result = list(resultType = "complete")
+  )))
+  expect_no_error(mcp_check_result_type(list(result = list())))
+})
+
+test_that("interrupting a modern HTTP request sends no cancellation", {
+  transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
+  transport$protocol_version <- latest_modern_protocol_version
+  expect_false(mcp_transport_cancel(transport, list(id = 1L)))
+
+  stdio <- local_stdio_mock_transport()
+  stdio$protocol_version <- latest_modern_protocol_version
+  expect_true(mcp_transport_cancel(stdio, list(id = 1L)))
+})
+
+test_that("tool results drop the server's self-identification from `_meta`", {
+  meta <- list()
+  meta[[meta_server_info]] <- list(name = "modern", version = "1.0.0")
+  response <- list(
+    result = list(
+      content = list(list(type = "text", text = "hi")),
+      `_meta` = meta
+    )
+  )
+
+  expect_equal(mcp_tool_result_as_ellmer(response), "hi")
+})
+
+test_that("input schemas that use `$ref` convert to ellmer types", {
+  tool <- list(
+    inputSchema = list(
+      type = "object",
+      properties = list(
+        location = list(`$ref` = "#/$defs/Location"),
+        units = list(type = "string")
+      ),
+      `$defs` = list(
+        Location = list(
+          type = "object",
+          properties = list(city = list(type = "string"))
+        )
+      )
+    )
+  )
+
+  types <- as_ellmer_types(tool)
+
+  expect_named(types, c("location", "units"))
+  expect_equal(
+    types$location@json[["$defs"]]$Location$properties$city$type,
+    "string"
+  )
+  expect_null(types$units@json[["$defs"]])
+})

@@ -497,3 +497,252 @@ test_that("session_response_timeout is configurable", {
   withr::local_options(mcptools.session_response_timeout_seconds = -1)
   expect_equal(session_response_timeout(), 120000L)
 })
+
+# modern requests --------------------------------------------------------------
+modern_request <- function(
+  method,
+  params = list(),
+  id = 1,
+  version = latest_modern_protocol_version,
+  capabilities = named_list()
+) {
+  meta <- list()
+  meta[[meta_protocol_version]] <- version
+  meta[[meta_client_capabilities]] <- capabilities
+  params[["_meta"]] <- meta
+  list(jsonrpc = "2.0", id = id, method = method, params = params)
+}
+
+modern_http_request <- function(body, ...) {
+  headers <- list(
+    HTTP_MCP_PROTOCOL_VERSION = body$params[["_meta"]][[meta_protocol_version]],
+    HTTP_MCP_METHOD = body$method,
+    HTTP_MCP_NAME = body$params$name
+  )
+  headers <- utils::modifyList(headers, list(...))
+  do.call(local_http_post_request, c(list(body), headers))
+}
+
+local_modern_server_tools <- function(env = parent.frame()) {
+  old_server_tools <- the$server_tools
+  old_sessions_enabled <- the$sessions_enabled
+  withr::defer(
+    {
+      the$server_tools <- old_server_tools
+      the$sessions_enabled <- old_sessions_enabled
+    },
+    envir = env
+  )
+
+  tool <- ellmer::tool(
+    function() list(auc = 0.92),
+    "Return metrics",
+    name = "metrics",
+    annotations = ellmer::tool_annotations(title = "Metrics")
+  )
+  set_server_tools(list(tool), session_tools = FALSE)
+  the$sessions_enabled <- FALSE
+}
+
+stdio_responses <- function(message) {
+  responses <- list()
+  testthat::local_mocked_bindings(
+    cat_json = function(x) {
+      responses[[length(responses) + 1L]] <<- x
+    }
+  )
+  handle_message_from_client(as.character(to_json(message)))
+  responses
+}
+
+test_that("server/discover describes the server", {
+  local_protocol_version("2024-11-05")
+
+  responses <- stdio_responses(modern_request("server/discover"))
+
+  expect_length(responses, 1)
+  expect_snapshot(cat(to_json(responses[[1]], pretty = TRUE)))
+  # a modern request doesn't touch the version saved from a handshake
+  expect_equal(the$protocol_version, "2024-11-05")
+})
+
+test_that("modern requests with unsupported versions list supported versions", {
+  responses <- stdio_responses(
+    modern_request("server/discover", version = "1900-01-01")
+  )
+
+  expect_snapshot(cat(to_json(responses[[1]], pretty = TRUE)))
+})
+
+test_that("modern requests must declare client capabilities", {
+  responses <- stdio_responses(
+    modern_request("tools/list", capabilities = NULL)
+  )
+
+  expect_snapshot(cat(to_json(responses[[1]], pretty = TRUE)))
+})
+
+test_that("modern notifications get no reply", {
+  message <- modern_request("notifications/cancelled")
+  message$id <- NULL
+
+  expect_length(stdio_responses(message), 0)
+})
+
+test_that("modern tools/list includes resultType and cache fields", {
+  local_modern_server_tools()
+  local_protocol_version("2024-11-05")
+
+  result <- stdio_responses(modern_request("tools/list"))[[1]]$result
+
+  expect_equal(result$resultType, "complete")
+  expect_equal(result[["_meta"]][[meta_server_info]]$name, "R mcptools server")
+  expect_equal(result$ttlMs, 0L)
+  expect_equal(result$cacheScope, "public")
+  # titles are shaped for the request's version, not the handshake's
+  expect_equal(result$tools[[1]]$title, "Metrics")
+})
+
+test_that("modern tools/call shapes results for the request's version", {
+  local_modern_server_tools()
+  local_protocol_version("2024-11-05")
+
+  response <- stdio_responses(
+    modern_request("tools/call", list(name = "metrics", arguments = named_list()))
+  )[[1]]
+
+  expect_equal(response$result$resultType, "complete")
+  expect_equal(response$result$structuredContent, list(auc = 0.92))
+})
+
+test_that("a legacy version in `_meta` is served as a legacy request", {
+  expect_false(is_modern_request(modern_request("tools/list", version = "2025-11-25")))
+  expect_true(is_modern_request(modern_request("tools/list", version = "1900-01-01")))
+  expect_false(is_modern_request(list(method = "tools/list")))
+  expect_false(is_modern_request(list(method = "tools/list", params = "x")))
+})
+
+test_that("modern HTTP requests are served", {
+  local_modern_server_tools()
+
+  res <- handle_http_request(modern_http_request(modern_request("tools/list")))
+  body <- jsonlite::parse_json(res$body)
+
+  expect_equal(res$status, 200L)
+  expect_equal(body$result$resultType, "complete")
+  expect_equal(body$result$tools[[1]]$name, "metrics")
+
+  res <- handle_http_request(modern_http_request(
+    modern_request("tools/call", list(name = "metrics", arguments = named_list()))
+  ))
+  body <- jsonlite::parse_json(res$body)
+
+  expect_equal(res$status, 200L)
+  expect_equal(body$result$structuredContent$auc, 0.92)
+})
+
+test_that("modern HTTP requests check headers against the body", {
+  local_modern_server_tools()
+  call <- modern_request(
+    "tools/call",
+    list(name = "metrics", arguments = named_list())
+  )
+
+  res <- handle_http_request(modern_http_request(call, HTTP_MCP_NAME = "other"))
+  expect_equal(res$status, 400L)
+  expect_snapshot(cat(res$body))
+
+  res <- handle_http_request(modern_http_request(call, HTTP_MCP_METHOD = NULL))
+  expect_equal(res$status, 400L)
+  expect_equal(jsonlite::parse_json(res$body)$error$code, -32020)
+
+  res <- handle_http_request(modern_http_request(
+    call,
+    HTTP_MCP_PROTOCOL_VERSION = "2025-11-25"
+  ))
+  expect_equal(res$status, 400L)
+  expect_equal(jsonlite::parse_json(res$body)$error$code, -32020)
+
+  res <- handle_http_request(modern_http_request(
+    call,
+    HTTP_MCP_NAME = encode_header_value("=?base64?metrics?=")
+  ))
+  expect_equal(res$status, 400L)
+
+  res <- handle_http_request(modern_http_request(
+    call,
+    HTTP_MCP_NAME = paste0("=?base64?", jsonlite::base64_enc("metrics"), "?=")
+  ))
+  expect_equal(res$status, 200L)
+})
+
+test_that("modern HTTP errors use the spec's status codes", {
+  res <- handle_http_request(modern_http_request(
+    modern_request("server/discover", version = "1900-01-01")
+  ))
+  expect_equal(res$status, 400L)
+  expect_equal(jsonlite::parse_json(res$body)$error$code, -32022)
+
+  res <- handle_http_request(modern_http_request(
+    modern_request("tools/list", capabilities = NULL)
+  ))
+  expect_equal(res$status, 400L)
+  expect_equal(jsonlite::parse_json(res$body)$error$code, -32602)
+
+  res <- handle_http_request(modern_http_request(modern_request("prompts/list")))
+  expect_equal(res$status, 404L)
+  expect_equal(jsonlite::parse_json(res$body)$error$code, -32601)
+})
+
+test_that("legacy HTTP requests still check MCP-Protocol-Version", {
+  res <- handle_http_request(local_http_post_request(
+    list(jsonrpc = "2.0", id = 1, method = "tools/list"),
+    HTTP_MCP_PROTOCOL_VERSION = "2099-01-01"
+  ))
+
+  expect_equal(res$status, 400L)
+  expect_match(res$body, "Invalid or unsupported MCP-Protocol-Version")
+})
+
+test_that("the server advertises only tools", {
+  expect_named(capabilities()$capabilities, "tools")
+  expect_named(discover_result()$capabilities, "tools")
+})
+
+test_that("header values that aren't plain ASCII are base64-encoded", {
+  expect_equal(encode_header_value("us-west1"), "us-west1")
+  expect_equal(
+    encode_header_value("Hello, \u4e16\u754c"),
+    "=?base64?SGVsbG8sIOS4lueVjA==?="
+  )
+  expect_equal(encode_header_value(" padded "), "=?base64?IHBhZGRlZCA=?=")
+  expect_equal(encode_header_value(""), "=?base64??=")
+  expect_equal(encode_header_value("line1\nline2"), "=?base64?bGluZTEKbGluZTI=?=")
+  expect_equal(
+    encode_header_value("=?base64?literal?="),
+    "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?="
+  )
+
+  for (x in c("us-west1", "Hello, \u4e16\u754c", " padded ", "", "=?base64?literal?=")) {
+    expect_equal(decode_header_value(encode_header_value(x)), x)
+  }
+})
+
+test_that("modern tools/call reports unknown tools as invalid params", {
+  local_modern_server_tools()
+
+  for (params in list(list(name = "missing"), list())) {
+    response <- stdio_responses(modern_request("tools/call", params))[[1]]
+    expect_equal(response$error$code, -32602)
+  }
+})
+
+test_that("HTTP requests with a modern version header need modern `_meta`", {
+  res <- handle_http_request(local_http_post_request(
+    list(jsonrpc = "2.0", id = 1, method = "tools/list"),
+    HTTP_MCP_PROTOCOL_VERSION = latest_modern_protocol_version
+  ))
+
+  expect_equal(res$status, 400L)
+  expect_equal(jsonlite::parse_json(res$body)$error$code, -32602)
+})
