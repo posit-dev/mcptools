@@ -86,11 +86,11 @@ the following in that file:
 
 For remote Streamable HTTP MCP servers, configure a server with `url`.
 Static headers can be supplied with `headers`; protocol-owned headers
-such as `Accept`, `Content-Type`, `MCP-Session-Id`, and
-`MCP-Protocol-Version` are managed by mcptools and cannot be configured
-manually. Remote endpoints must use HTTPS; HTTP is allowed only for
-loopback development servers or for explicit unsafe opt-out with
-`allow_http`.
+such as `Accept`, `Content-Type`, `MCP-Session-Id`,
+`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` are
+managed by mcptools and cannot be configured manually. Remote endpoints
+must use HTTPS; HTTP is allowed only for loopback development servers or
+for explicit unsafe opt-out with `allow_http`.
 
 When no static `Authorization` header is configured and the server
 answers an unauthenticated request with a `401` OAuth challenge,
@@ -114,8 +114,9 @@ Remote server entries support these fields:
 
 - `oauth`: OAuth settings.
 
-- `capabilities`: client capabilities sent in `initialize`. A host that
-  renders MCP Apps would declare
+- `capabilities`: client capabilities sent in `initialize`, or with each
+  request to servers on the 2026-07-28 MCP release. A host that renders
+  MCP Apps would declare
   `{"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}}`.
   Stdio server entries accept it too.
 

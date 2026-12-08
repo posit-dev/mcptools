@@ -3,6 +3,24 @@
 ## mcptools (development version)
 
 - [`mcp_tools()`](https://posit-dev.github.io/mcptools/dev/reference/client.md)
+  and
+  [`mcp_server()`](https://posit-dev.github.io/mcptools/dev/reference/server.md)
+  support the 2026-07-28 MCP release alongside earlier ones
+  ([\#123](https://github.com/posit-dev/mcptools/issues/123)).
+  [`mcp_tools()`](https://posit-dev.github.io/mcptools/dev/reference/client.md)
+  first asks each server which release it speaks with `server/discover`
+  and falls back to the `initialize` handshake for servers that predate
+  it. Older stdio servers that never reply to `server/discover` delay
+  connecting by up to 10 seconds.
+  [`mcp_server()`](https://posit-dev.github.io/mcptools/dev/reference/server.md)
+  answers requests from either kind of client, and advertises only the
+  tools capability.
+
+- [`mcp_tools()`](https://posit-dev.github.io/mcptools/dev/reference/client.md)
+  writes each stdio server’s stderr to a temporary file, so servers that
+  log heavily keep responding.
+
+- [`mcp_tools()`](https://posit-dev.github.io/mcptools/dev/reference/client.md)
   tools now carry annotations along with the tool’s `_meta` as
   `annotations[["_meta"]]`. When a result has `_meta`, the tool returns
   a `ContentToolResult` with its fields merged into `extra`, so servers

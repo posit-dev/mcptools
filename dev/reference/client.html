@@ -128,8 +128,9 @@ in that file:</p>
 
 <p>For remote Streamable HTTP MCP servers, configure a server with <code>url</code>.
 Static headers can be supplied with <code>headers</code>; protocol-owned headers such
-as <code>Accept</code>, <code>Content-Type</code>, <code>MCP-Session-Id</code>, and <code>MCP-Protocol-Version</code>
-are managed by mcptools and cannot be configured manually. Remote endpoints
+as <code>Accept</code>, <code>Content-Type</code>, <code>MCP-Session-Id</code>, <code>MCP-Protocol-Version</code>,
+<code>Mcp-Method</code>, <code>Mcp-Name</code>, and <code>Mcp-Param-*</code> are managed by mcptools and
+cannot be configured manually. Remote endpoints
 must use HTTPS; HTTP is allowed only for loopback development servers or for
 explicit unsafe opt-out with <code>allow_http</code>.</p>
 <p>When no static <code>Authorization</code> header is configured and the server answers an
@@ -144,7 +145,8 @@ defaults described below.</p>
 <li><p><code>allow_http</code>: allow credentialed non-loopback HTTP endpoints.</p></li>
 <li><p><code>ignore_tools</code>: tool names or <code>*</code> wildcards to hide and block.</p></li>
 <li><p><code>oauth</code>: OAuth settings.</p></li>
-<li><p><code>capabilities</code>: client capabilities sent in <code>initialize</code>. A host that
+<li><p><code>capabilities</code>: client capabilities sent in <code>initialize</code>, or with each
+request to servers on the 2026-07-28 MCP release. A host that
 renders MCP Apps would declare <code>{"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}}</code>.
 Stdio server entries accept it too.</p></li>
 </ul><p>OAuth settings may include <code>authorization_server</code>, <code>resource</code>, <code>scope</code> with
