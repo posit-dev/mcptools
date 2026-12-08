@@ -33,17 +33,3 @@
       i Server versions: "2099-01-01".
       i mcptools versions: "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", and "2026-07-28".
 
-# results that need input or have unknown types are errors
-
-    Code
-      mcp_check_result_type(list(result = list(resultType = "input_required")))
-    Condition
-      Error:
-      ! The MCP server asked for input before it can respond.
-      i mcptools can't provide input to MCP servers yet.
-    Code
-      mcp_check_result_type(list(result = list(resultType = "other")))
-    Condition
-      Error:
-      ! The MCP server returned a result of unknown type "other".
-

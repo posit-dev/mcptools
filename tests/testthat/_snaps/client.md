@@ -47,3 +47,17 @@
       ! MCP server configuration failed.
       i capabilities must be a JSON object.
 
+# results that need input or have unknown types are errors
+
+    Code
+      mcp_check_result_type(list(result = list(resultType = "input_required")))
+    Condition
+      Error:
+      ! The MCP server asked for input before it can respond.
+      i mcptools can't provide input to MCP servers yet.
+    Code
+      mcp_check_result_type(list(result = list(resultType = "other")))
+    Condition
+      Error:
+      ! The MCP server returned a result of unknown type "other".
+
