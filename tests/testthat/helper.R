@@ -163,7 +163,10 @@ mcptools_load_expr <- function() {
     return("library(mcptools)")
   }
 
-  sprintf("pkgload::load_all(%s, quiet = TRUE)", shQuote(pkg_path))
+  sprintf(
+    "pkgload::load_all(%s, quiet = TRUE)",
+    shQuote(normalizePath(pkg_path, winslash = "/"))
+  )
 }
 
 local_echo_tools_file <- function(env = parent.frame()) {
@@ -179,7 +182,8 @@ local_echo_tools_file <- function(env = parent.frame()) {
     ),
     tool_file
   )
-  tool_file
+  # forward slashes, since the path is pasted into R code where `\` escapes
+  normalizePath(tool_file, winslash = "/")
 }
 
 # Writes an mcptools config file with one server and removes the server from
