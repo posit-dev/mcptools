@@ -186,8 +186,8 @@ local_echo_tools_file <- function(env = parent.frame()) {
   normalizePath(tool_file, winslash = "/")
 }
 
-# Writes an mcptools config file with one server and removes the server from
-# the registry afterwards.
+# Writes an mcptools config file with one server, giving the test its own
+# server registry.
 local_mcp_config <- function(name, server, env = parent.frame()) {
   config_file <- withr::local_tempfile(fileext = ".json", .local_envir = env)
   servers <- list()
@@ -198,12 +198,16 @@ local_mcp_config <- function(name, server, env = parent.frame()) {
     auto_unbox = TRUE
   )
 
+  # start from an empty registry, since `mcp_tools()` returns the tools of
+  # every registered server, including those left by earlier tests
+  old_servers <- the$mcp_servers
+  the$mcp_servers <- list()
   withr::defer(
     {
       if (name %in% names(the$mcp_servers)) {
         try(mcp_transport_close(the$mcp_servers[[name]]$transport))
-        the$mcp_servers[[name]] <- NULL
       }
+      the$mcp_servers <- old_servers
     },
     envir = env
   )

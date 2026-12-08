@@ -278,9 +278,18 @@ test_that("OpenAI can inspect an MCP image tool result", {
     load_expr,
     shQuote(tool_file)
   )
-  config_file <- local_mcp_config(
-    "image_demo",
-    list(command = rscript_binary(), args = c("-e", server_expr))
+  config_file <- withr::local_tempfile(fileext = ".json")
+  jsonlite::write_json(
+    list(
+      mcpServers = list(
+        image_demo = list(
+          command = rscript_binary(),
+          args = c("-e", server_expr)
+        )
+      )
+    ),
+    config_file,
+    auto_unbox = TRUE
   )
 
   tools <- mcp_tools(config_file)
