@@ -387,6 +387,7 @@ mock_sse_response <- function(req, messages) {
 local_features_connection <- function(
   version = c("modern", "legacy"),
   ...,
+  timeout = 10,
   env = parent.frame()
 ) {
   version <- match.arg(version)
@@ -398,7 +399,7 @@ local_features_connection <- function(
         test_path("fixtures", "stdio-features-server.R"),
         version
       ),
-      timeout = 10
+      timeout = timeout
     ),
     ...
   )
@@ -424,4 +425,26 @@ tools_list_request <- function(id = 2L) {
 
 tool_named <- function(tools, name) {
   tools[[which(vapply(tools, function(t) t@name, character(1)) == name)]]
+}
+
+# Runs the later event loop until `promise` settles, then returns its value or
+# signals its error.
+wait_for_promise <- function(promise, timeout = 10) {
+  state <- new_environment(list(done = FALSE))
+  promises::then(
+    promise,
+    function(value) {
+      state$value <- value
+      state$done <- TRUE
+    },
+    onRejected = function(error) {
+      state$error <- error
+      state$done <- TRUE
+    }
+  )
+  wait_until(function() state$done, timeout = timeout)
+  if (!is.null(state$error)) {
+    stop(state$error)
+  }
+  state$value
 }

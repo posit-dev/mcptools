@@ -22,7 +22,11 @@ mcp_client_dispatch <- function(transport, message, call = caller_env()) {
   mcp_client_handle_notification(transport, message)
 }
 
-mcp_transport_stdio_dispatch <- function(transport, lines, call = caller_env()) {
+mcp_transport_stdio_dispatch <- function(
+  transport,
+  lines,
+  call = caller_env()
+) {
   for (line in lines) {
     mcp_log_json_text("FROM SERVER: ", line)
     message <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
@@ -65,52 +69,82 @@ mcp_client_answer_server_request <- function(
   message,
   call = caller_env()
 ) {
-  if (identical(message$method, "ping")) {
-    response <- jsonrpc_response(message$id, result = named_list())
-  } else if (
+  if (
     identical(message$method, "elicitation/create") &&
       !is.null(transport$callbacks$on_elicit)
   ) {
-    response <- mcp_answer_elicitation(transport, message, call = call)
+    return(mcp_answer_elicitation(transport, message, call = call))
+  }
+
+  response <- if (identical(message$method, "ping")) {
+    jsonrpc_response(message$id, result = named_list())
   } else {
-    response <- jsonrpc_response(
+    jsonrpc_response(
       message$id,
       error = list(code = -32601, message = "Method not found")
     )
   }
-
   mcp_transport_notify(transport, response, call = call)
 }
 
 # The server waits for an answer, so it gets one even if `on_elicit()` fails.
 mcp_answer_elicitation <- function(transport, message, call = caller_env()) {
-  tryCatch(
-    jsonrpc_response(
-      message$id,
-      result = mcp_elicit(transport, message$params, call = call)
-    ),
-    error = function(err) {
-      mcp_transport_notify(
-        transport,
-        jsonrpc_response(
-          message$id,
-          error = list(code = -32603, message = "The client failed to answer.")
-        ),
-        call = call
-      )
-      cnd_signal(err)
-    }
+  send_answer <- function(answer) {
+    mcp_transport_notify(
+      transport,
+      jsonrpc_response(message$id, result = answer),
+      call = call
+    )
+  }
+  send_failure <- function(err) {
+    mcp_transport_notify(
+      transport,
+      jsonrpc_response(
+        message$id,
+        error = list(code = -32603, message = "The client failed to answer.")
+      ),
+      call = call
+    )
+    cnd_signal(err)
+  }
+
+  answer <- tryCatch(
+    mcp_elicit(transport, message$params, call = call),
+    error = send_failure
   )
+  if (!promises::is.promise(answer)) {
+    return(send_answer(answer))
+  }
+
+  if (isTRUE(transport$blocking)) {
+    send_failure(mcp_promise_answer_error(call = call))
+  }
+  promises::then(answer, send_answer, onRejected = function(err) {
+    mcp_transport_notify(
+      transport,
+      jsonrpc_response(
+        message$id,
+        error = list(code = -32603, message = "The client failed to answer.")
+      ),
+      call = call
+    )
+  })
+  invisible()
 }
 
 # user input -------------------------------------------------------------------
 # Asks `on_elicit()` to answer an `elicitation/create` request and returns the
-# answer to send to the server.
+# answer to send to the server, or a promise of it.
 mcp_elicit <- function(transport, params, call = caller_env()) {
   params <- mcp_drop_meta(params %||% named_list())
   params$mode <- params$mode %||% "form"
 
   answer <- transport$callbacks$on_elicit(params)
+  if (promises::is.promise(answer)) {
+    return(promises::then(answer, function(answer) {
+      mcp_check_elicit_answer(answer, call = call)
+    }))
+  }
   mcp_check_elicit_answer(answer, call = call)
 }
 
@@ -135,22 +169,51 @@ mcp_check_elicit_answer <- function(answer, call = caller_env()) {
   drop_nulls(list(action = answer$action, content = answer$content))
 }
 
+# A blocked R can't run the event loop that would resolve the promise.
+mcp_promise_answer_error <- function(call = caller_env()) {
+  catch_cnd(
+    cli::cli_abort(
+      c(
+        "{.arg on_elicit} returned a promise during a blocking request.",
+        i = "Use a non-blocking method, like {.code $request_async()}, to
+             answer with a promise."
+      ),
+      call = call
+    ),
+    classes = "error"
+  )
+}
+
 # Servers on the 2026-07-28 release ask for input by replying that it's
-# required; the client then retries the request with the answers.
+# required; the client then retries the request with the answers. With
+# `async = TRUE`, returns a promise of the retry's params.
 mcp_input_retry_params <- function(
   transport,
   params,
   result,
+  async = FALSE,
   call = caller_env()
 ) {
-  params <- params %||% named_list()
-  params$inputResponses <- mcp_input_responses(
-    transport,
-    result$inputRequests,
-    call = call
-  )
-  params$requestState <- result$requestState
-  params
+  responses <- mcp_input_responses(transport, result$inputRequests, call = call)
+  with_responses <- function(responses) {
+    params <- params %||% named_list()
+    params$inputResponses <- if (length(responses) > 0) responses
+    params$requestState <- result$requestState
+    params
+  }
+
+  if (async) {
+    return(promises::then(
+      promises::promise_all(
+        .list = lapply(responses, promises::promise_resolve)
+      ),
+      with_responses
+    ))
+  }
+  if (any(vapply(responses, promises::is.promise, logical(1)))) {
+    cnd_signal(mcp_promise_answer_error(call = call))
+  }
+  with_responses(responses)
 }
 
 mcp_input_responses <- function(transport, requests, call = caller_env()) {
@@ -180,6 +243,13 @@ mcp_input_responses <- function(transport, requests, call = caller_env()) {
 }
 
 mcp_max_input_rounds <- 10L
+
+mcp_abort_input_rounds <- function(call = caller_env()) {
+  cli::cli_abort(
+    "The MCP server asked for input more than {mcp_max_input_rounds} times.",
+    call = call
+  )
+}
 
 # notifications ----------------------------------------------------------------
 mcp_update_methods <- c(

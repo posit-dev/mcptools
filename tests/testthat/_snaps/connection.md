@@ -135,3 +135,20 @@
       ! `on_elicit` must return a list with an action.
       i action is one of "accept", "decline", or "cancel", and an accepted form also has named content.
 
+# non-blocking requests time out (stdio)
+
+    Code
+      wait_for_promise(pending)
+    Condition
+      Error:
+      ! The MCP server didn't respond within 0.3 seconds.
+
+# closing a connection rejects requests that are waiting
+
+    Code
+      conn$request_async("tools/list")
+    Condition
+      Error in `conn$request_async()`:
+      ! This MCP connection is closed.
+      i Open a new one with `mcp_connection()`.
+

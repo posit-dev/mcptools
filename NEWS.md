@@ -21,6 +21,12 @@
   required" replies of servers on the 2026-07-28 release, which mcptools
   retries with the answers.
 
+* `mcp_connection()` can send requests without blocking R (#130):
+  `$request_async()` and the tools from `$tools_list(async = TRUE)` return
+  promises, for use in Shiny apps and with ellmer's `$chat_async()`.
+  `$cancel()` cancels the requests still waiting for a reply, and closing a
+  connection rejects them.
+
 * `mcp_tools()` is built on `mcp_connection()`. It asks for tools only from
   servers that advertise the tools capability, and each tool records its
   server's name in `annotations$mcp_server`. Tools without a description

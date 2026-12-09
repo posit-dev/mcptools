@@ -63,6 +63,25 @@
 #' apply to `$request()`, which can list and call any tool. Enforce
 #' permissions on the server if a tool must not be callable.
 #'
+#' @section Non-blocking calls:
+#'
+#' The methods above block R until the server replies. These don't, so that,
+#' for example, a Shiny app stays responsive while a tool runs:
+#'
+#' * `$request_async(method, params = NULL)`: like `$request()`, but returns a
+#'   promise of the result.
+#' * `$tools_list(async = TRUE)`: tools whose calls return promises, for use
+#'   with a chat's `$chat_async()` and `$stream_async()`.
+#' * `$cancel()`: cancels this connection's non-blocking requests that are
+#'   still waiting for a reply, rejecting their promises with an error of
+#'   class `mcptools_cancelled`, and tells the server to stop working on them.
+#'   Returns the number of requests cancelled. To cancel a blocking request,
+#'   interrupt R, e.g. with Escape or Ctrl+C.
+#'
+#' Non-blocking requests wait at most the server's configured `timeout`.
+#' Non-blocking HTTP requests don't follow redirects or start a new OAuth
+#' sign-in; make a blocking request first if the server needs one.
+#'
 #' @section Callbacks:
 #'
 #' Servers can tell the client about progress and changes as they happen.
@@ -248,7 +267,10 @@ McpConnection <- R6::R6Class(
       }
     },
 
-    tools_list = function() {
+    tools_list = function(async = FALSE) {
+      if (!is_bool(async)) {
+        cli::cli_abort("{.arg async} must be {.code TRUE} or {.code FALSE}.")
+      }
       private$check_capability("tools", "tools/list")
       tools <- mcp_request_list_all(private$transport, "tools/list", "tools")
       tools <- mcp_filter_tools(tools, private$ignore_tools)
@@ -256,7 +278,11 @@ McpConnection <- R6::R6Class(
       mcp_tools_as_ellmer(
         tools,
         server = self$name,
-        call_tool = private$tool_caller()
+        call_tool = if (async) {
+          private$call_tool_async
+        } else {
+          private$tool_caller()
+        }
       )
     },
 
@@ -301,17 +327,30 @@ McpConnection <- R6::R6Class(
     },
 
     request = function(method, params = NULL) {
-      if (!is_string(method)) {
-        cli::cli_abort("{.arg method} must be a single string.")
-      }
+      params <- private$request_params(method, params)
       private$check_open()
-      # an empty list would be sent as a JSON array
-      if (length(params) == 0) {
-        params <- NULL
-      }
 
       response <- mcp_request(private$transport, method, params)
       mcp_response_result(response, method)
+    },
+
+    request_async = function(method, params = NULL) {
+      params <- private$request_params(method, params)
+      private$check_open()
+
+      call <- current_env()
+      promises::then(
+        mcp_request_async(private$transport, method, params, call = call),
+        function(response) mcp_response_result(response, method, call = call)
+      )
+    },
+
+    cancel = function() {
+      error <- mcp_cancelled_error(
+        "The MCP request was cancelled.",
+        call = NULL
+      )
+      invisible(mcp_cancel_requests(private$transport, error))
     },
 
     close = function() {
@@ -385,11 +424,37 @@ McpConnection <- R6::R6Class(
       )
     },
 
+    request_params = function(method, params, call = caller_env()) {
+      if (!is_string(method)) {
+        cli::cli_abort("{.arg method} must be a single string.", call = call)
+      }
+      # an empty list would be sent as a JSON array
+      if (length(params) == 0) {
+        params <- NULL
+      }
+      params
+    },
+
     call_tool = function(tool, arguments) {
-      private$check_open()
+      params <- private$tool_params(tool, arguments)
+      response <- mcp_request(private$transport, "tools/call", params)
+      mcp_tool_result_as_ellmer(response)
+    },
+
+    call_tool_async = function(tool, arguments) {
+      params <- private$tool_params(tool, arguments)
+      promises::then(
+        mcp_request_async(private$transport, "tools/call", params),
+        mcp_tool_result_as_ellmer
+      )
+    },
+
+    tool_params = function(tool, arguments, call = caller_env()) {
+      private$check_open(call = call)
       if (mcp_tool_ignored(tool, private$ignore_tools)) {
         cli::cli_abort(
-          "MCP tool is ignored and cannot be called: {.val {tool}}."
+          "MCP tool is ignored and cannot be called: {.val {tool}}.",
+          call = call
         )
       }
 
@@ -397,9 +462,7 @@ McpConnection <- R6::R6Class(
       if (length(arguments) > 0) {
         params$arguments <- arguments
       }
-
-      response <- mcp_request(private$transport, "tools/call", params)
-      mcp_tool_result_as_ellmer(response)
+      params
     },
 
     # Tools from `mcp_tools()` call through its latest connection to the

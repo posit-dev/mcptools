@@ -2,6 +2,199 @@
 # to wait for, like a stream of updates, schedules itself on the later event
 # loop, which runs while the console is idle and inside Shiny apps.
 
+# requests ---------------------------------------------------------------------
+# Like `mcp_request()`, but returns a promise of the reply.
+mcp_request_async <- function(
+  transport,
+  method,
+  params = NULL,
+  round = 1L,
+  call = caller_env()
+) {
+  promises::then(
+    mcp_request_once_async(transport, method, params, call = call),
+    function(response) {
+      if (!identical(response$result$resultType, "input_required")) {
+        mcp_check_result_type(response, call = call)
+        return(response)
+      }
+      if (round >= mcp_max_input_rounds) {
+        mcp_abort_input_rounds(call = call)
+      }
+
+      retry <- mcp_input_retry_params(
+        transport,
+        params,
+        response$result,
+        async = TRUE,
+        call = call
+      )
+      promises::then(retry, function(params) {
+        mcp_request_async(transport, method, params, round + 1L, call = call)
+      })
+    }
+  )
+}
+
+mcp_request_once_async <- function(
+  transport,
+  method,
+  params,
+  call = caller_env()
+) {
+  if (isTRUE(transport$closed)) {
+    return(promises::promise_reject(mcp_closed_error(call = call)))
+  }
+
+  message <- mcp_message(transport, method, params)
+  promises::promise(function(resolve, reject) {
+    mcp_send_async(transport, message, resolve, reject, call = call)
+  })
+}
+
+# Requests in flight can be cancelled through `transport$cancellers`, each a
+# function of the error to reject the request's promise with.
+mcp_send_async <- function(transport, message, resolve, reject, call) {
+  key <- mcp_id_key(message$id)
+  stop_stream <- NULL
+
+  finish <- function(response = NULL, error = NULL) {
+    mcp_unexpect_reply(transport, message$id)
+    mcp_untrack_progress(transport, message)
+    transport$cancellers[[key]] <- NULL
+    if (is.null(error)) resolve(response) else reject(error)
+  }
+  # Finish first, so the stream's end doesn't reject the promise first.
+  cancel <- function(error, notify = TRUE) {
+    finish(error = error)
+    if (!is.null(stop_stream)) {
+      stop_stream()
+    }
+    if (notify) {
+      mcp_transport_cancel(transport, message, call = call)
+    }
+  }
+
+  mcp_track_progress(transport, message)
+  transport$cancellers[[key]] <- cancel
+  mcp_expect_reply(transport, message$id, function(response) {
+    if (isTRUE(response$lost)) {
+      return(finish(
+        error = mcp_lost_error(response$error$message, call = call)
+      ))
+    }
+    finish(response)
+  })
+
+  sent <- tryCatch(
+    {
+      if (identical(transport$type, "stdio")) {
+        mcp_transport_stdio_send(transport, message, expect_response = FALSE)
+        mcp_transport_poll_start(transport)
+        mcp_async_timeout(transport, key, call = call)
+      } else {
+        stop_stream <- mcp_send_http_async(transport, message, finish, call)
+      }
+      TRUE
+    },
+    error = function(err) {
+      finish(error = err)
+      FALSE
+    }
+  )
+
+  invisible(sent)
+}
+
+mcp_send_http_async <- function(transport, message, finish, call) {
+  mcp_oauth_prepare_token(transport, call = call)
+  mcp_http_stream(
+    transport,
+    mcp_transport_http_request(transport, message),
+    on_message = function(reply) {
+      # Some errors from servers on the 2026-07-28 release have no id.
+      if (is.null(reply$id) && !is.null(reply$error)) {
+        return(finish(reply))
+      }
+      mcp_client_dispatch(transport, reply, call = call)
+    },
+    on_end = function(error) {
+      if (!mcp_expecting_reply(transport, message$id)) {
+        return(invisible())
+      }
+      finish(error = mcp_http_async_error(error, call = call))
+    },
+    timeout = transport$timeout
+  )
+}
+
+mcp_async_timeout <- function(transport, key, call) {
+  timeout <- transport$timeout
+  if (is.null(timeout)) {
+    return(invisible())
+  }
+
+  later::later(
+    function() {
+      cancel <- transport$cancellers[[key]]
+      if (!is.null(cancel)) {
+        cancel(mcp_cancelled_error(
+          "The MCP server didn't respond within {timeout} seconds.",
+          call = call
+        ))
+      }
+    },
+    timeout
+  )
+  invisible()
+}
+
+# Cancels every request in flight, rejecting each promise with `error`.
+mcp_cancel_requests <- function(transport, error, notify = TRUE) {
+  cancellers <- transport$cancellers
+  for (cancel in cancellers) {
+    cancel(error, notify = notify)
+  }
+  invisible(length(cancellers))
+}
+
+mcp_expecting_reply <- function(transport, id) {
+  !is.null(transport$pending[[mcp_id_key(id)]])
+}
+
+mcp_cancelled_error <- function(message, call = caller_env()) {
+  catch_cnd(
+    cli::cli_abort(
+      message,
+      class = "mcptools_cancelled",
+      call = call,
+      .envir = parent.frame()
+    ),
+    classes = "error"
+  )
+}
+
+mcp_closed_error <- function(call = caller_env()) {
+  mcp_cancelled_error("The MCP connection is closed.", call = call)
+}
+
+mcp_lost_error <- function(message, call = caller_env()) {
+  catch_cnd(cli::cli_abort(message, call = call), classes = "error")
+}
+
+mcp_http_async_error <- function(error, call = caller_env()) {
+  catch_cnd(
+    cli::cli_abort(
+      c(
+        "The MCP HTTP request ended before the server replied.",
+        if (!is.null(error)) c(x = "{conditionMessage(error)}")
+      ),
+      call = call
+    ),
+    classes = "error"
+  )
+}
+
 # background polling -----------------------------------------------------------
 mcp_transport_poll_start <- function(transport) {
   if (isTRUE(transport$polling) || isTRUE(transport$closed)) {

@@ -437,7 +437,12 @@ mcp_transport_request <- function(transport, message, call = caller_env()) {
     ))
   }
 
-  mcp_transport_stdio_send(transport, message, expect_response = TRUE, call = call)
+  mcp_transport_stdio_send(
+    transport,
+    message,
+    expect_response = TRUE,
+    call = call
+  )
 }
 
 mcp_transport_notify <- function(transport, message, call = caller_env()) {
@@ -454,6 +459,7 @@ mcp_transport_notify <- function(transport, message, call = caller_env()) {
 }
 
 mcp_transport_close <- function(transport, call = caller_env()) {
+  mcp_cancel_requests(transport, mcp_closed_error(call = NULL), notify = FALSE)
   transport$closed <- TRUE
   transport$listen <- NULL
   mcp_transport_cancel_streams(transport)
@@ -485,16 +491,21 @@ mcp_request <- function(transport, method, params = NULL, call = caller_env()) {
     )
   }
 
-  cli::cli_abort(
-    "The MCP server asked for input more than {mcp_max_input_rounds} times.",
-    call = call
-  )
+  mcp_abort_input_rounds(call = call)
 }
 
 mcp_request_once <- function(transport, method, params, call = caller_env()) {
   message <- mcp_message(transport, method, params)
   mcp_track_progress(transport, message)
-  on.exit(mcp_untrack_progress(transport, message), add = TRUE)
+  blocking <- transport$blocking
+  transport$blocking <- TRUE
+  on.exit(
+    {
+      mcp_untrack_progress(transport, message)
+      transport$blocking <- blocking
+    },
+    add = TRUE
+  )
 
   response <- tryCatch(
     mcp_transport_request(transport, message, call = call),

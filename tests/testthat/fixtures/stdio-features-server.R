@@ -1,6 +1,6 @@
 # A server that reports progress and changes. `version` is "modern" for the
 # 2026-07-28 release or "legacy" for 2025-11-25. Its tools:
-# * `slow`: reports progress twice when asked, then replies.
+# * `slow`: waits `seconds`, reports progress twice when asked, then replies.
 # * `change`: replies, then says its tools changed after `delay` seconds.
 # * `ask`: asks the user for a name, then greets them.
 version <- commandArgs(TRUE)[[1]]
@@ -32,7 +32,13 @@ text_result <- function(text) {
 empty_object <- structure(list(), names = character())
 capabilities <- list(tools = list(listChanged = TRUE))
 tools <- list(
-  list(name = "slow", inputSchema = list(type = "object")),
+  list(
+    name = "slow",
+    inputSchema = list(
+      type = "object",
+      properties = list(seconds = list(type = "number"))
+    )
+  ),
   list(name = "ask", inputSchema = list(type = "object")),
   list(
     name = "change",
@@ -115,6 +121,7 @@ while (length(line <- readLines(con, n = 1)) > 0) {
   } else if (identical(method, "tools/call")) {
     name <- msg$params$name
     if (identical(name, "slow")) {
+      Sys.sleep(msg$params$arguments$seconds %||% 0)
       if (!is.null(token)) {
         notify(
           "notifications/progress",

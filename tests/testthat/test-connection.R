@@ -612,3 +612,146 @@ test_that("older HTTP servers ask for input on the response stream", {
   expect_equal(answers[[1]]$id, "e1")
   expect_equal(answers[[1]]$result, list(action = "accept", content = list(ok = TRUE)))
 })
+
+# non-blocking calls -----------------------------------------------------------
+test_that("non-blocking requests and tools return promises (stdio)", {
+  skip_on_cran()
+
+  for (version in c("modern", "legacy")) {
+    conn <- local_features_connection(version)
+
+    result <- wait_for_promise(
+      conn$request_async("tools/call", list(name = "slow"))
+    )
+    expect_equal(result$content[[1]]$text, "done")
+
+    slow <- tool_named(conn$tools_list(async = TRUE), "slow")
+    expect_true(promises::is.promise(slow()))
+    expect_equal(wait_for_promise(slow()), "done")
+  }
+})
+
+test_that("blocking requests can run while others wait (stdio)", {
+  skip_on_cran()
+  conn <- local_features_connection("modern")
+
+  pending <- conn$request_async(
+    "tools/call",
+    list(name = "slow", arguments = list(seconds = 0.5))
+  )
+  expect_length(conn$request("tools/list")$tools, 3)
+  expect_equal(wait_for_promise(pending)$content[[1]]$text, "done")
+})
+
+test_that("$cancel() rejects requests that are waiting", {
+  skip_on_cran()
+  conn <- local_features_connection("modern")
+
+  pending <- conn$request_async(
+    "tools/call",
+    list(name = "slow", arguments = list(seconds = 1))
+  )
+  expect_equal(conn$cancel(), 1)
+  expect_equal(conn$cancel(), 0)
+  expect_error(wait_for_promise(pending), class = "mcptools_cancelled")
+
+  # the late reply to the cancelled request is dropped
+  result <- wait_for_promise(conn$request_async("tools/call", list(name = "slow")))
+  expect_equal(result$content[[1]]$text, "done")
+})
+
+test_that("non-blocking requests time out (stdio)", {
+  skip_on_cran()
+  conn <- local_features_connection("modern", timeout = 0.3)
+
+  pending <- conn$request_async(
+    "tools/call",
+    list(name = "slow", arguments = list(seconds = 1))
+  )
+  expect_snapshot(wait_for_promise(pending), error = TRUE)
+})
+
+test_that("closing a connection rejects requests that are waiting", {
+  skip_on_cran()
+  conn <- local_features_connection("modern")
+
+  pending <- conn$request_async(
+    "tools/call",
+    list(name = "slow", arguments = list(seconds = 1))
+  )
+  conn$close()
+  expect_error(wait_for_promise(pending), class = "mcptools_cancelled")
+  expect_snapshot(conn$request_async("tools/list"), error = TRUE)
+})
+
+test_that("`on_elicit` can answer with a promise in non-blocking requests", {
+  skip_on_cran()
+
+  for (version in c("modern", "legacy")) {
+    conn <- local_features_connection(
+      version,
+      on_elicit = function(request) {
+        promises::promise_resolve(list(action = "accept", content = list(name = "async")))
+      }
+    )
+    tools <- conn$tools_list(async = TRUE)
+    expect_equal(wait_for_promise(tool_named(tools, "ask")()), "hello async")
+
+    # blocking requests can't wait for the promise
+    expect_snapshot(
+      tool_named(conn$tools_list(), "ask")(),
+      error = TRUE,
+      variant = version
+    )
+  }
+})
+
+test_that("non-blocking HTTP requests resolve and reject", {
+  local_modern_http_mock(
+    handlers = list("prompts/get" = function(req, message) {
+      mock_json_response(
+        req,
+        jsonrpc_response(message$id, error = list(code = -32602, message = "No such prompt")),
+        status = 400L
+      )
+    })
+  )
+  conn <- mcp_connection(modern_server)
+
+  tools <- conn$tools_list(async = TRUE)
+  expect_equal(wait_for_promise(tools[[1]]()), "ok")
+  expect_error(
+    wait_for_promise(conn$request_async("prompts/get", list(name = "x"))),
+    class = "mcptools_jsonrpc_error"
+  )
+})
+
+test_that("non-blocking requests work over real HTTP connections", {
+  skip_on_cran()
+
+  for (post_sse in c(FALSE, TRUE)) {
+    server <- local_streamable_http_mock_server(post_sse = post_sse)
+    conn <- mcp_connection(list(url = server$url))
+    withr::defer(conn$close())
+
+    echo <- conn$tools_list(async = TRUE)[[1]]
+    expect_equal(wait_for_promise(echo(text = "hi")), "echo: hi")
+
+    call <- server$requests()[[5]]
+    expect_equal(call$body$method, "tools/call")
+    expect_equal(call$headers$session_id, "session-1")
+  }
+})
+
+test_that("$cancel() stops non-blocking HTTP requests", {
+  seen <- local_modern_http_mock()
+  conn <- mcp_connection(modern_server)
+
+  pending <- conn$request_async("tools/call", list(name = "echo"))
+  expect_equal(conn$cancel(), 1)
+  expect_error(wait_for_promise(pending), class = "mcptools_cancelled")
+
+  # closing the stream is the cancellation, so nothing else is sent
+  later::run_now(0.1)
+  expect_false("notifications/cancelled" %in% methods_sent(seen))
+})

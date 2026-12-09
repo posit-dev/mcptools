@@ -92,6 +92,28 @@ apply to \verb{$request()}, which can list and call any tool. Enforce
 permissions on the server if a tool must not be callable.
 }
 
+\section{Non-blocking calls}{
+
+
+The methods above block R until the server replies. These don't, so that,
+for example, a Shiny app stays responsive while a tool runs:
+\itemize{
+\item \verb{$request_async(method, params = NULL)}: like \verb{$request()}, but returns a
+promise of the result.
+\item \verb{$tools_list(async = TRUE)}: tools whose calls return promises, for use
+with a chat's \verb{$chat_async()} and \verb{$stream_async()}.
+\item \verb{$cancel()}: cancels this connection's non-blocking requests that are
+still waiting for a reply, rejecting their promises with an error of
+class \code{mcptools_cancelled}, and tells the server to stop working on them.
+Returns the number of requests cancelled. To cancel a blocking request,
+interrupt R, e.g. with Escape or Ctrl+C.
+}
+
+Non-blocking requests wait at most the server's configured \code{timeout}.
+Non-blocking HTTP requests don't follow redirects or start a new OAuth
+sign-in; make a blocking request first if the server needs one.
+}
+
 \section{Callbacks}{
 
 
