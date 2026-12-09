@@ -277,12 +277,18 @@ add_mcp_server <- function(config, name, call = caller_env()) {
 }
 
 # Starts a transport for one server's config and connects to the server.
-mcp_transport_open <- function(config, call = caller_env()) {
+# `callbacks` are the functions described in `mcp_connection()`.
+mcp_transport_open <- function(
+  config,
+  callbacks = list(),
+  call = caller_env()
+) {
   transport <- mcp_transport(config, call = call)
   transport$capabilities <- mcp_config_capabilities(
     config$capabilities,
     call = call
   )
+  transport$callbacks <- callbacks
 
   if (identical(transport$type, "stdio")) {
     process <- transport$process
@@ -360,7 +366,9 @@ mcp_transport_stdio <- function(config, call = caller_env()) {
     process = process,
     timeout = timeout,
     protocol_version = NULL,
-    next_id = 1L
+    next_id = 1L,
+    pending = list(),
+    callbacks = list()
   )
 }
 
@@ -403,6 +411,8 @@ mcp_transport_http <- function(config, call = caller_env()) {
     session_id = NULL,
     protocol_version = NULL,
     next_id = 1L,
+    pending = list(),
+    callbacks = list(),
     tool_param_headers = list(),
     http_request_active = FALSE,
     oauth_metadata = NULL,
@@ -440,6 +450,10 @@ mcp_transport_notify <- function(transport, message, call = caller_env()) {
 }
 
 mcp_transport_close <- function(transport, call = caller_env()) {
+  transport$closed <- TRUE
+  transport$listen <- NULL
+  mcp_transport_cancel_streams(transport)
+
   if (identical(transport$type, "http")) {
     return(mcp_transport_http_close(transport, call = call))
   }
@@ -453,6 +467,8 @@ mcp_transport_close <- function(transport, call = caller_env()) {
 # client details in `_meta`; over HTTP, the transport mirrors them into headers.
 mcp_request <- function(transport, method, params = NULL, call = caller_env()) {
   message <- mcp_message(transport, method, params)
+  mcp_track_progress(transport, message)
+  on.exit(mcp_untrack_progress(transport, message), add = TRUE)
 
   response <- tryCatch(
     mcp_transport_request(transport, message, call = call),
@@ -472,18 +488,31 @@ mcp_message <- function(
   params = NULL,
   version = transport$protocol_version
 ) {
+  id <- mcp_next_id(transport)
+  meta <- params[["_meta"]] %||% named_list()
+
   if (is_modern_protocol_version(version)) {
-    meta <- params[["_meta"]] %||% named_list()
     meta[[meta_protocol_version]] <- version
     meta[[meta_client_capabilities]] <- transport$capabilities %||% named_list()
     meta[[meta_client_info]] <- mcp_client_info()
+  }
+
+  # Request ids are unique among active requests, as progress tokens must be.
+  if (
+    !is.null(transport$callbacks$on_progress) &&
+      !method %in% c("server/discover", "subscriptions/listen")
+  ) {
+    meta$progressToken <- id
+  }
+
+  if (length(meta) > 0) {
     params <- params %||% named_list()
     params[["_meta"]] <- meta
   }
 
   drop_nulls(list(
     jsonrpc = "2.0",
-    id = mcp_next_id(transport),
+    id = id,
     method = method,
     params = params
   ))
@@ -1598,22 +1627,22 @@ mcp_transport_stdio_send <- function(
   process <- transport$process
   deadline <- Sys.time() + (timeout %||% Inf)
 
+  # The reply arrives through the dispatcher, like replies to requests waiting
+  # in the background; once this function returns, a late reply is dropped.
+  reply <- new_environment()
+  mcp_expect_reply(transport, message$id, function(response) {
+    reply$response <- response
+  })
+  on.exit(mcp_unexpect_reply(transport, message$id), add = TRUE)
+
   while (Sys.time() < deadline) {
     process$poll_io(200)
     alive <- process$is_alive()
     lines <- process$read_output_lines()
+    mcp_transport_stdio_dispatch(transport, lines)
 
-    for (line in lines) {
-      mcp_log_json_text("FROM SERVER: ", line)
-      response <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
-      # anything else is a notification, a server request, or a stale reply
-      if (
-        is.list(response) &&
-          mcp_message_is_response(response) &&
-          mcp_jsonrpc_id_equal(response$id, message$id)
-      ) {
-        return(response)
-      }
+    if (!is.null(reply$response)) {
+      return(reply$response)
     }
 
     if (length(lines) == 0 && !(alive && process$is_incomplete_output())) {

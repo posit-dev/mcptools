@@ -4,7 +4,12 @@
 \alias{mcp_connection}
 \title{R as a client: Connect to one MCP server}
 \usage{
-mcp_connection(server = NULL, config = NULL)
+mcp_connection(
+  server = NULL,
+  config = NULL,
+  on_progress = NULL,
+  on_update = NULL
+)
 }
 \arguments{
 \item{server}{The name of a server in the \code{config} file, or a list
@@ -16,6 +21,14 @@ file's \code{mcpServers}, e.g. \code{list(command = "npx", args = c(...))} or
 configuration file. If one is not supplied, mcptools will look for one at
 the file path configured with the option \code{.mcptools_config}, falling back to
 \code{file.path("~", ".config", "mcptools", "config.json")}.}
+
+\item{on_progress}{A function to call when the server reports progress on a
+request, or \code{NULL} to not ask for progress reports. See the Callbacks
+section.}
+
+\item{on_update}{A function to call when the server's tools, prompts, or
+resources change, or \code{NULL} to not listen for changes. See the Callbacks
+section.}
 }
 \value{
 An R6 object with the fields and methods described above.
@@ -72,6 +85,28 @@ The server's \code{ignore_tools} setting hides matching tools from
 \verb{$tools_list()} and blocks calls to them through those tools. It doesn't
 apply to \verb{$request()}, which can list and call any tool. Enforce
 permissions on the server if a tool must not be callable.
+}
+
+\section{Callbacks}{
+
+
+Servers can tell the client about progress and changes as they happen.
+Supply functions to handle them, each taking one argument:
+\itemize{
+\item \code{on_progress(progress)}: \code{progress} is a list with the \code{progress} made so
+far, the expected \code{total} and a \code{message} if the server sent them, and the
+\code{request} it reports on, a list with its \code{method} and \code{params}.
+\item \code{on_update(update)}: \code{update} is a list with the notification's \code{method},
+one of \code{"notifications/tools/list_changed"},
+\code{"notifications/prompts/list_changed"}, or
+\code{"notifications/resources/list_changed"}, and its \code{params}. For example,
+call \verb{$tools_list()} again to get the new tools. mcptools listens only for
+the changes the server says it reports.
+}
+
+Messages are read while a request waits for its reply and, when there's
+something to listen for, in the background while R is idle, e.g. between
+console commands or inside a Shiny app. Errors in callbacks become warnings.
 }
 
 \examples{

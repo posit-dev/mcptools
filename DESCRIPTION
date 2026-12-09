@@ -26,10 +26,12 @@ Depends:
     R (>= 4.1.0)
 Imports:
     cli,
+    curl,
     ellmer (>= 0.3.0),
     httpuv,
     httr2 (>= 1.2.3),
     jsonlite,
+    later,
     nanonext (>= 1.6.0),
     openssl,
     processx,

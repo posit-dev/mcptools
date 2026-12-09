@@ -9,6 +9,12 @@
   connection is independent and closes with `$close()` or when it's garbage
   collected. mcptools now depends on R6.
 
+* `mcp_connection()` takes `on_progress` and `on_update` callbacks, called
+  when the server reports progress on a request and when its tools, prompts,
+  or resources change. Updates arrive in the background while R is idle, from
+  a `subscriptions/listen` stream on servers using the 2026-07-28 release and
+  from the messages older servers send unprompted.
+
 * `mcp_tools()` is built on `mcp_connection()`. It asks for tools only from
   servers that advertise the tools capability, and each tool records its
   server's name in `annotations$mcp_server`. Tools without a description

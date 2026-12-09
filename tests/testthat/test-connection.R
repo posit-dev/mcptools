@@ -299,3 +299,171 @@ test_that("mcp_connection() works with mcp_server() (stdio)", {
   conn$close()
   expect_false(process$is_alive())
 })
+
+# progress and updates ---------------------------------------------------------
+test_that("progress reports reach `on_progress` (stdio)", {
+  skip_on_cran()
+
+  for (version in c("modern", "legacy")) {
+    progress <- list()
+    conn <- local_features_connection(
+      version,
+      on_progress = function(p) progress[[length(progress) + 1]] <<- p
+    )
+
+    tools <- conn$tools_list()
+    expect_equal(tools[[1]](), "done")
+
+    expect_length(progress, 2)
+    expect_equal(progress[[1]][c("progress", "total")], list(progress = 1L, total = 2L))
+    expect_equal(progress[[2]]$message, "almost")
+    expect_equal(progress[[2]]$request$method, "tools/call")
+    expect_equal(progress[[2]]$request$params$name, "slow")
+  }
+})
+
+test_that("changes reach `on_update` in the background (stdio)", {
+  skip_on_cran()
+
+  for (version in c("modern", "legacy")) {
+    updates <- list()
+    conn <- local_features_connection(
+      version,
+      on_update = function(u) updates[[length(updates) + 1]] <<- u
+    )
+    transport <- connection_transport(conn)
+    if (version == "modern") {
+      wait_until(function() !is.null(transport$listen$acknowledged))
+      expect_equal(transport$listen$acknowledged, list(toolsListChanged = TRUE))
+    }
+
+    conn$request("tools/call", list(name = "change", arguments = list(delay = 0.2)))
+    expect_length(updates, 0)
+    wait_until(function() length(updates) == 1)
+
+    expect_equal(updates[[1]]$method, "notifications/tools/list_changed")
+  }
+})
+
+test_that("modern HTTP servers send changes on a `subscriptions/listen` stream", {
+  updates <- list()
+  seen <- local_modern_http_mock(
+    capabilities = list(
+      tools = list(listChanged = TRUE),
+      prompts = named_list()
+    ),
+    handlers = list("subscriptions/listen" = function(req, message) {
+      meta <- set_names(list(message$id), meta_subscription_id)
+      mock_sse_response(req, list(
+        list(
+          jsonrpc = "2.0",
+          method = "notifications/subscriptions/acknowledged",
+          params = list(`_meta` = meta, notifications = message$params$notifications)
+        ),
+        list(
+          jsonrpc = "2.0",
+          method = "notifications/tools/list_changed",
+          params = list(`_meta` = meta)
+        )
+      ))
+    })
+  )
+
+  conn <- mcp_connection(
+    modern_server,
+    on_update = function(u) updates[[length(updates) + 1]] <<- u
+  )
+  wait_until(function() length(updates) == 1)
+
+  expect_equal(
+    updates[[1]],
+    list(method = "notifications/tools/list_changed", params = named_list())
+  )
+  listen <- seen$requests[[2]]
+  expect_equal(listen$body$method, "subscriptions/listen")
+  expect_equal(listen$body$params$notifications, list(toolsListChanged = TRUE))
+  expect_equal(listen$headers[["Mcp-Method"]], "subscriptions/listen")
+})
+
+test_that("older HTTP servers send changes on a GET stream", {
+  updates <- list()
+  transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
+  transport$protocol_version <- latest_legacy_protocol_version
+  transport$session_id <- "session-1"
+  transport$server <- list(capabilities = list(prompts = list(listChanged = TRUE)))
+  transport$callbacks$on_update <- function(u) updates[[length(updates) + 1]] <<- u
+
+  httr2::local_mocked_responses(function(req) {
+    expect_equal(req$method, "GET")
+    expect_equal(req$headers[["MCP-Session-Id"]], "session-1")
+    mock_sse_response(req, list(
+      list(jsonrpc = "2.0", method = "notifications/prompts/list_changed")
+    ))
+  })
+
+  mcp_client_listen(transport)
+  wait_until(function() length(updates) == 1)
+
+  expect_equal(updates[[1]]$method, "notifications/prompts/list_changed")
+  expect_null(transport$listen)
+})
+
+test_that("changes arrive over a real HTTP stream", {
+  skip_on_cran()
+  server <- local_streamable_http_mock_server(get_sse = TRUE)
+  updates <- list()
+
+  conn <- mcp_connection(
+    list(url = server$url),
+    on_update = function(u) updates[[length(updates) + 1]] <<- u
+  )
+  withr::defer(conn$close())
+  wait_until(function() length(updates) == 1)
+
+  expect_equal(updates[[1]]$method, "notifications/tools/list_changed")
+  get <- Filter(function(r) identical(r$method, "GET"), server$requests())
+  expect_equal(get[[1]]$headers$session_id, "session-1")
+  expect_equal(get[[1]]$headers$accept, "text/event-stream")
+})
+
+test_that("progress reports on HTTP response streams reach `on_progress`", {
+  progress <- list()
+  local_modern_http_mock(
+    handlers = list("tools/call" = function(req, message) {
+      token <- message$params[["_meta"]]$progressToken
+      mock_sse_response(req, list(
+        list(
+          jsonrpc = "2.0",
+          method = "notifications/progress",
+          params = list(progressToken = token, progress = 0.5)
+        ),
+        jsonrpc_response(
+          message$id,
+          list(content = list(list(type = "text", text = "ok")))
+        )
+      ))
+    })
+  )
+  conn <- mcp_connection(
+    modern_server,
+    on_progress = function(p) progress[[length(progress) + 1]] <<- p
+  )
+
+  expect_equal(conn$tools_list()[[1]](), "ok")
+  expect_equal(progress[[1]]$progress, 0.5)
+  expect_equal(progress[[1]]$request$params$name, "echo")
+})
+
+test_that("errors in callbacks become warnings", {
+  transport <- new_environment(list(
+    callbacks = list(on_update = function(u) stop("oops"))
+  ))
+  expect_snapshot(mcp_client_dispatch(
+    transport,
+    list(jsonrpc = "2.0", method = "notifications/tools/list_changed")
+  ))
+})
+
+test_that("callbacks must be functions", {
+  expect_snapshot(mcp_connection(modern_server, on_update = "no"), error = TRUE)
+})

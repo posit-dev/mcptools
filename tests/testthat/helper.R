@@ -59,6 +59,7 @@ local_streamable_http_mock_server <- function(
   require_bearer = FALSE,
   bearer_token = "mock-token",
   meta = FALSE,
+  get_sse = FALSE,
   env = parent.frame()
 ) {
   port <- httpuv::randomPort()
@@ -73,7 +74,8 @@ local_streamable_http_mock_server <- function(
       post_sse = post_sse,
       require_bearer = require_bearer,
       bearer_token = bearer_token,
-      meta = meta
+      meta = meta,
+      get_sse = get_sse
     ),
     config_file,
     auto_unbox = TRUE,
@@ -364,6 +366,56 @@ local_modern_http_mock <- function(
   )
 
   seen
+}
+
+mock_sse_response <- function(req, messages) {
+  events <- vapply(
+    messages,
+    function(message) paste0("data: ", to_json(message), "\n\n"),
+    character(1)
+  )
+  httr2::response(
+    status_code = 200L,
+    url = req$url,
+    method = req$method,
+    headers = list("Content-Type" = "text/event-stream"),
+    body = charToRaw(paste(events, collapse = ""))
+  )
+}
+
+# A connection to the server in fixtures/stdio-features-server.R.
+local_features_connection <- function(
+  version = c("modern", "legacy"),
+  ...,
+  env = parent.frame()
+) {
+  version <- match.arg(version)
+  conn <- mcp_connection(
+    list(
+      command = rscript_binary(),
+      args = c(
+        "--vanilla",
+        test_path("fixtures", "stdio-features-server.R"),
+        version
+      ),
+      timeout = 10
+    ),
+    ...
+  )
+  withr::defer(conn$close(), envir = env)
+  conn
+}
+
+# Runs the later event loop until `condition()` is true.
+wait_until <- function(condition, timeout = 10) {
+  deadline <- Sys.time() + timeout
+  while (!condition()) {
+    if (Sys.time() > deadline) {
+      cli::cli_abort("Timed out waiting for a condition.")
+    }
+    later::run_now(0.05)
+  }
+  invisible(TRUE)
 }
 
 tools_list_request <- function(id = 2L) {

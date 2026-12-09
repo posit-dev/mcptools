@@ -89,3 +89,21 @@
       ! This MCP connection is closed.
       i Open a new one with `mcp_connection()`.
 
+# errors in callbacks become warnings
+
+    Code
+      mcp_client_dispatch(transport, list(jsonrpc = "2.0", method = "notifications/tools/list_changed"))
+    Condition
+      Warning:
+      An MCP connection callback failed.
+      Caused by error in `callback()`:
+      ! oops
+
+# callbacks must be functions
+
+    Code
+      mcp_connection(modern_server, on_update = "no")
+    Condition
+      Error in `mcp_connection()`:
+      ! `on_update` must be a function or `NULL`.
+

@@ -122,7 +122,9 @@ initialize_result <- function(id) {
     id = id,
     result = list(
       protocolVersion = config$protocol_version,
-      capabilities = list(tools = empty_object()),
+      capabilities = list(
+        tools = if (isTRUE(config$get_sse)) list(listChanged = TRUE) else empty_object()
+      ),
       serverInfo = list(name = 'mock-streamable-http', version = '1.0.0')
     )
   )
@@ -226,6 +228,12 @@ handle_post <- function(req) {
 handle_get <- function(req) {
   if (identical(req$PATH_INFO, '/health')) {
     return(http_response(204L))
+  }
+  if (isTRUE(config$get_sse) && identical(req$PATH_INFO, '/mcp')) {
+    log_request(req, NULL)
+    return(sse_response(list(list(
+      data = list(jsonrpc = '2.0', method = 'notifications/tools/list_changed')
+    ))))
   }
   if (identical(req$PATH_INFO, '/.well-known/oauth-protected-resource/mcp')) {
     return(json_response(

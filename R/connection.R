@@ -14,6 +14,12 @@
 #' file's `mcpServers`, e.g. `list(command = "npx", args = c(...))` or
 #' `list(url = "https://...")`.
 #' @inheritParams client
+#' @param on_progress A function to call when the server reports progress on a
+#' request, or `NULL` to not ask for progress reports. See the Callbacks
+#' section.
+#' @param on_update A function to call when the server's tools, prompts, or
+#' resources change, or `NULL` to not listen for changes. See the Callbacks
+#' section.
 #'
 #' @section Server details:
 #'
@@ -54,6 +60,25 @@
 #' apply to `$request()`, which can list and call any tool. Enforce
 #' permissions on the server if a tool must not be callable.
 #'
+#' @section Callbacks:
+#'
+#' Servers can tell the client about progress and changes as they happen.
+#' Supply functions to handle them, each taking one argument:
+#'
+#' * `on_progress(progress)`: `progress` is a list with the `progress` made so
+#'   far, the expected `total` and a `message` if the server sent them, and the
+#'   `request` it reports on, a list with its `method` and `params`.
+#' * `on_update(update)`: `update` is a list with the notification's `method`,
+#'   one of `"notifications/tools/list_changed"`,
+#'   `"notifications/prompts/list_changed"`, or
+#'   `"notifications/resources/list_changed"`, and its `params`. For example,
+#'   call `$tools_list()` again to get the new tools. mcptools listens only for
+#'   the changes the server says it reports.
+#'
+#' Messages are read while a request waits for its reply and, when there's
+#' something to listen for, in the background while R is idle, e.g. between
+#' console commands or inside a Shiny app. Errors in callbacks become warnings.
+#'
 #' @returns
 #' An R6 object with the fields and methods described above.
 #'
@@ -82,9 +107,19 @@
 #' conn$close()
 #' }
 #' @export
-mcp_connection <- function(server = NULL, config = NULL) {
+mcp_connection <- function(
+  server = NULL,
+  config = NULL,
+  on_progress = NULL,
+  on_update = NULL
+) {
+  callbacks <- mcp_callbacks(on_progress = on_progress, on_update = on_update)
   if (is.list(server)) {
-    return(McpConnection$new(server, call = current_env()))
+    return(McpConnection$new(
+      server,
+      callbacks = callbacks,
+      call = current_env()
+    ))
   }
 
   config <- config %||% mcp_client_config()
@@ -93,7 +128,25 @@ mcp_connection <- function(server = NULL, config = NULL) {
     error_unknown_mcp_server(server, servers, config)
   }
 
-  McpConnection$new(servers[[server]], name = server, call = current_env())
+  McpConnection$new(
+    servers[[server]],
+    name = server,
+    callbacks = callbacks,
+    call = current_env()
+  )
+}
+
+mcp_callbacks <- function(..., call = caller_env()) {
+  callbacks <- list(...)
+  for (name in names(callbacks)) {
+    if (!is.null(callbacks[[name]]) && !is.function(callbacks[[name]])) {
+      cli::cli_abort(
+        "{.arg {name}} must be a function or {.code NULL}.",
+        call = call
+      )
+    }
+  }
+  drop_nulls(callbacks)
 }
 
 error_unknown_mcp_server <- function(
@@ -131,14 +184,22 @@ McpConnection <- R6::R6Class(
       config,
       name = NULL,
       registered = FALSE,
+      callbacks = list(),
       call = caller_env()
     ) {
       private$ignore_tools <- mcp_ignore_tools(
         config$ignore_tools %||% character(),
         call = call
       )
-      private$transport <- mcp_transport_open(config, call = call)
+      private$transport <- mcp_transport_open(
+        config,
+        callbacks = callbacks,
+        call = call
+      )
       self$name <- name %||% self$info$name
+      if (!is.null(callbacks$on_update)) {
+        mcp_client_listen(private$transport, call = call)
+      }
 
       private$registered <- registered
       if (registered) {
