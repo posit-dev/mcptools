@@ -707,11 +707,11 @@ test_that("mcp_tools() falls back to the handshake with older stdio servers", {
 })
 
 # results from modern servers --------------------------------------------------
-test_that("results that need input or have unknown types are errors", {
-  expect_snapshot(error = TRUE, {
-    mcp_check_result_type(list(result = list(resultType = "input_required")))
-    mcp_check_result_type(list(result = list(resultType = "other")))
-  })
+test_that("results of unknown types are errors", {
+  expect_snapshot(
+    mcp_check_result_type(list(result = list(resultType = "other"))),
+    error = TRUE
+  )
   expect_no_error(mcp_check_result_type(list(
     result = list(resultType = "complete")
   )))

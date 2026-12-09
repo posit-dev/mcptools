@@ -289,6 +289,10 @@ mcp_transport_open <- function(
     call = call
   )
   transport$callbacks <- callbacks
+  if (!is.null(callbacks$on_elicit)) {
+    transport$capabilities$elicitation <- transport$capabilities$elicitation %||%
+      list(form = named_list(), url = named_list())
+  }
 
   if (identical(transport$type, "stdio")) {
     process <- transport$process
@@ -433,7 +437,7 @@ mcp_transport_request <- function(transport, message, call = caller_env()) {
     ))
   }
 
-  mcp_transport_stdio_send(transport, message, expect_response = TRUE)
+  mcp_transport_stdio_send(transport, message, expect_response = TRUE, call = call)
 }
 
 mcp_transport_notify <- function(transport, message, call = caller_env()) {
@@ -466,6 +470,28 @@ mcp_transport_close <- function(transport, call = caller_env()) {
 # servers on the 2026-07-28 release or later carry the protocol version and
 # client details in `_meta`; over HTTP, the transport mirrors them into headers.
 mcp_request <- function(transport, method, params = NULL, call = caller_env()) {
+  for (round in seq_len(mcp_max_input_rounds)) {
+    response <- mcp_request_once(transport, method, params, call = call)
+    if (!identical(response$result$resultType, "input_required")) {
+      mcp_check_result_type(response, call = call)
+      return(response)
+    }
+
+    params <- mcp_input_retry_params(
+      transport,
+      params,
+      response$result,
+      call = call
+    )
+  }
+
+  cli::cli_abort(
+    "The MCP server asked for input more than {mcp_max_input_rounds} times.",
+    call = call
+  )
+}
+
+mcp_request_once <- function(transport, method, params, call = caller_env()) {
   message <- mcp_message(transport, method, params)
   mcp_track_progress(transport, message)
   on.exit(mcp_untrack_progress(transport, message), add = TRUE)
@@ -478,7 +504,6 @@ mcp_request <- function(transport, method, params = NULL, call = caller_env()) {
     }
   )
 
-  mcp_check_result_type(response, call = call)
   response
 }
 
@@ -535,16 +560,6 @@ mcp_check_result_type <- function(response, call = caller_env()) {
   result_type <- response$result$resultType
   if (is.null(result_type) || identical(result_type, "complete")) {
     return(invisible(response))
-  }
-
-  if (identical(result_type, "input_required")) {
-    cli::cli_abort(
-      c(
-        "The MCP server asked for input before it can respond.",
-        i = "mcptools can't provide input to MCP servers yet."
-      ),
-      call = call
-    )
   }
 
   cli::cli_abort(
@@ -1614,7 +1629,8 @@ mcp_transport_stdio_send <- function(
   transport,
   message,
   expect_response = TRUE,
-  timeout = transport$timeout
+  timeout = transport$timeout,
+  call = caller_env()
 ) {
   json_msg <- jsonlite::toJSON(message, auto_unbox = TRUE)
   mcp_log_json_message("FROM CLIENT: ", message)
@@ -1639,7 +1655,7 @@ mcp_transport_stdio_send <- function(
     process$poll_io(200)
     alive <- process$is_alive()
     lines <- process$read_output_lines()
-    mcp_transport_stdio_dispatch(transport, lines)
+    mcp_transport_stdio_dispatch(transport, lines, call = call)
 
     if (!is.null(reply$response)) {
       return(reply$response)

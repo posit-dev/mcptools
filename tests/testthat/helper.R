@@ -421,3 +421,7 @@ wait_until <- function(condition, timeout = 10) {
 tools_list_request <- function(id = 2L) {
   list(jsonrpc = "2.0", id = id, method = "tools/list")
 }
+
+tool_named <- function(tools, name) {
+  tools[[which(vapply(tools, function(t) t@name, character(1)) == name)]]
+}

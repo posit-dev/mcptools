@@ -15,6 +15,12 @@
   a `subscriptions/listen` stream on servers using the 2026-07-28 release and
   from the messages older servers send unprompted.
 
+* `mcp_connection()` takes an `on_elicit` callback that answers the server's
+  requests for input from the user (elicitation), in form and URL modes. It
+  answers both the requests older servers send mid-request and the "input
+  required" replies of servers on the 2026-07-28 release, which mcptools
+  retries with the answers.
+
 * `mcp_tools()` is built on `mcp_connection()`. It asks for tools only from
   servers that advertise the tools capability, and each tool records its
   server's name in `annotations$mcp_server`. Tools without a description

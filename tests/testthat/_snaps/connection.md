@@ -107,3 +107,31 @@
       Error in `mcp_connection()`:
       ! `on_update` must be a function or `NULL`.
 
+# requests for input that can't be answered are errors
+
+    Code
+      ask(conn, "elicitation/create")
+    Condition
+      Error in `conn$request()`:
+      ! The MCP server asked for input before it can respond.
+      i Supply `on_elicit` to `mcp_connection()` to answer.
+    Code
+      ask(answering, "sampling/createMessage")
+    Condition
+      Error in `conn$request()`:
+      ! The MCP server asked for input mcptools can't provide: sampling/createMessage.
+    Code
+      ask(answering, "elicitation/create")
+    Condition
+      Error in `conn$request()`:
+      ! The MCP server asked for input more than 10 times.
+
+# failed answers are errors, and older servers hear about them
+
+    Code
+      tool_named(conn$tools_list(), "ask")()
+    Condition
+      Error in `call_tool()`:
+      ! `on_elicit` must return a list with an action.
+      i action is one of "accept", "decline", or "cancel", and an accepted form also has named content.
+

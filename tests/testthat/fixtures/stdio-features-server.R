@@ -2,6 +2,7 @@
 # 2026-07-28 release or "legacy" for 2025-11-25. Its tools:
 # * `slow`: reports progress twice when asked, then replies.
 # * `change`: replies, then says its tools changed after `delay` seconds.
+# * `ask`: asks the user for a name, then greets them.
 version <- commandArgs(TRUE)[[1]]
 modern <- identical(version, "modern")
 `%||%` <- function(x, y) if (is.null(x)) y else x
@@ -32,6 +33,7 @@ empty_object <- structure(list(), names = character())
 capabilities <- list(tools = list(listChanged = TRUE))
 tools <- list(
   list(name = "slow", inputSchema = list(type = "object")),
+  list(name = "ask", inputSchema = list(type = "object")),
   list(
     name = "change",
     inputSchema = list(
@@ -41,12 +43,23 @@ tools <- list(
   )
 )
 listen_id <- NULL
+client_capabilities <- NULL
+name_schema <- list(
+  type = "object",
+  properties = list(name = list(type = "string")),
+  required = list("name")
+)
 
 con <- file("stdin", "r")
 while (length(line <- readLines(con, n = 1)) > 0) {
   msg <- jsonlite::parse_json(line)
   method <- msg$method %||% ""
   token <- msg$params[["_meta"]]$progressToken
+  if (modern) {
+    client_capabilities <- msg$params[["_meta"]][[
+      "io.modelcontextprotocol/clientCapabilities"
+    ]]
+  }
 
   if (is.null(msg$id)) {
     if (
@@ -79,6 +92,7 @@ while (length(line <- readLines(con, n = 1)) > 0) {
     )
     reply(msg$id, result)
   } else if (identical(method, "initialize")) {
+    client_capabilities <- msg$params$capabilities
     reply(
       msg$id,
       list(
@@ -117,6 +131,61 @@ while (length(line <- readLines(con, n = 1)) > 0) {
         )
       }
       reply(msg$id, text_result("done"))
+    } else if (identical(name, "ask")) {
+      if (is.null(client_capabilities$elicitation)) {
+        reply(
+          msg$id,
+          error = list(code = -32602, message = "Can't ask for input")
+        )
+        next
+      }
+      question <- list(message = "Your name?", requestedSchema = name_schema)
+
+      if (modern) {
+        answer <- msg$params$inputResponses$name
+        if (is.null(answer)) {
+          reply(
+            msg$id,
+            list(
+              resultType = "input_required",
+              inputRequests = list(
+                name = list(
+                  method = "elicitation/create",
+                  params = c(list(mode = "form"), question)
+                )
+              ),
+              requestState = "state-1"
+            )
+          )
+          next
+        }
+        if (!identical(msg$params$requestState, "state-1")) {
+          reply(
+            msg$id,
+            error = list(code = -32602, message = "Bad requestState")
+          )
+          next
+        }
+      } else {
+        send(list(
+          jsonrpc = "2.0",
+          id = "elicit-1",
+          method = "elicitation/create",
+          params = question
+        ))
+        repeat {
+          answer <- jsonlite::parse_json(readLines(con, n = 1))
+          if (identical(answer$id, "elicit-1")) break
+        }
+        answer <- answer$result
+      }
+
+      text <- if (identical(answer$action, "accept")) {
+        paste("hello", answer$content$name)
+      } else {
+        answer$action %||% "error"
+      }
+      reply(msg$id, text_result(text))
     } else if (identical(name, "change")) {
       reply(msg$id, text_result("changing"))
       Sys.sleep(msg$params$arguments$delay %||% 0)

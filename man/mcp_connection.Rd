@@ -8,7 +8,8 @@ mcp_connection(
   server = NULL,
   config = NULL,
   on_progress = NULL,
-  on_update = NULL
+  on_update = NULL,
+  on_elicit = NULL
 )
 }
 \arguments{
@@ -29,6 +30,10 @@ section.}
 \item{on_update}{A function to call when the server's tools, prompts, or
 resources change, or \code{NULL} to not listen for changes. See the Callbacks
 section.}
+
+\item{on_elicit}{A function to answer the server's requests for input from
+the user, or \code{NULL} to tell the server that the client can't answer them.
+See the Callbacks section.}
 }
 \value{
 An R6 object with the fields and methods described above.
@@ -106,7 +111,25 @@ the changes the server says it reports.
 
 Messages are read while a request waits for its reply and, when there's
 something to listen for, in the background while R is idle, e.g. between
-console commands or inside a Shiny app. Errors in callbacks become warnings.
+console commands or inside a Shiny app. Errors in these callbacks become
+warnings.
+
+Servers may also ask for input from the user while handling a request, for
+example to confirm an action or ask for a missing argument:
+\itemize{
+\item \code{on_elicit(request)}: \code{request} holds the server's \code{message} for the
+user and its \code{mode}. In \code{"form"} mode, \code{request$requestedSchema} is a JSON
+schema describing the fields to fill in. In \code{"url"} mode, \code{request$url} is
+a page the user should visit, e.g. to sign in; show it to the user and
+ask before opening it. Return a list with an \code{action}, one of \code{"accept"},
+\code{"decline"} (the user said no), or \code{"cancel"} (the user dismissed the
+request), and, for an accepted form, the user's answers as named
+\code{content}.
+}
+
+Supplying \code{on_elicit} tells the server that the client can answer both
+modes. Its errors are raised as errors from the request that the server
+was handling.
 }
 
 \examples{
@@ -132,5 +155,18 @@ conn$request(
 )
 
 conn$close()
+
+# answer the server's questions in the console
+conn <- mcp_connection(
+  "example",
+  on_elicit = function(request) {
+    answer <- readline(paste0(request$message, " (leave empty to decline) "))
+    if (!nzchar(answer)) {
+      return(list(action = "decline"))
+    }
+    field <- names(request$requestedSchema$properties)[[1]]
+    list(action = "accept", content = rlang::set_names(list(answer), field))
+  }
+)
 }
 }

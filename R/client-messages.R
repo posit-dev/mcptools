@@ -22,11 +22,11 @@ mcp_client_dispatch <- function(transport, message, call = caller_env()) {
   mcp_client_handle_notification(transport, message)
 }
 
-mcp_transport_stdio_dispatch <- function(transport, lines) {
+mcp_transport_stdio_dispatch <- function(transport, lines, call = caller_env()) {
   for (line in lines) {
     mcp_log_json_text("FROM SERVER: ", line)
     message <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
-    mcp_client_dispatch(transport, message)
+    mcp_client_dispatch(transport, message, call = call)
   }
 }
 
@@ -65,17 +65,121 @@ mcp_client_answer_server_request <- function(
   message,
   call = caller_env()
 ) {
-  response <- switch(
-    message$method,
-    ping = jsonrpc_response(message$id, result = named_list()),
-    jsonrpc_response(
+  if (identical(message$method, "ping")) {
+    response <- jsonrpc_response(message$id, result = named_list())
+  } else if (
+    identical(message$method, "elicitation/create") &&
+      !is.null(transport$callbacks$on_elicit)
+  ) {
+    response <- mcp_answer_elicitation(transport, message, call = call)
+  } else {
+    response <- jsonrpc_response(
       message$id,
       error = list(code = -32601, message = "Method not found")
     )
-  )
+  }
 
   mcp_transport_notify(transport, response, call = call)
 }
+
+# The server waits for an answer, so it gets one even if `on_elicit()` fails.
+mcp_answer_elicitation <- function(transport, message, call = caller_env()) {
+  tryCatch(
+    jsonrpc_response(
+      message$id,
+      result = mcp_elicit(transport, message$params, call = call)
+    ),
+    error = function(err) {
+      mcp_transport_notify(
+        transport,
+        jsonrpc_response(
+          message$id,
+          error = list(code = -32603, message = "The client failed to answer.")
+        ),
+        call = call
+      )
+      cnd_signal(err)
+    }
+  )
+}
+
+# user input -------------------------------------------------------------------
+# Asks `on_elicit()` to answer an `elicitation/create` request and returns the
+# answer to send to the server.
+mcp_elicit <- function(transport, params, call = caller_env()) {
+  params <- mcp_drop_meta(params %||% named_list())
+  params$mode <- params$mode %||% "form"
+
+  answer <- transport$callbacks$on_elicit(params)
+  mcp_check_elicit_answer(answer, call = call)
+}
+
+mcp_check_elicit_answer <- function(answer, call = caller_env()) {
+  actions <- c("accept", "decline", "cancel")
+  if (
+    !is.list(answer) ||
+      !is_string(answer$action) ||
+      !answer$action %in% actions ||
+      (!is.null(answer$content) && !is_named(answer$content))
+  ) {
+    cli::cli_abort(
+      c(
+        "{.arg on_elicit} must return a list with an {.field action}.",
+        i = "{.field action} is one of {.or {.val {actions}}}, and an
+             accepted form also has named {.field content}."
+      ),
+      call = call
+    )
+  }
+
+  drop_nulls(list(action = answer$action, content = answer$content))
+}
+
+# Servers on the 2026-07-28 release ask for input by replying that it's
+# required; the client then retries the request with the answers.
+mcp_input_retry_params <- function(
+  transport,
+  params,
+  result,
+  call = caller_env()
+) {
+  params <- params %||% named_list()
+  params$inputResponses <- mcp_input_responses(
+    transport,
+    result$inputRequests,
+    call = call
+  )
+  params$requestState <- result$requestState
+  params
+}
+
+mcp_input_responses <- function(transport, requests, call = caller_env()) {
+  if (length(requests) == 0) {
+    return(NULL)
+  }
+
+  lapply(requests, function(request) {
+    if (!identical(request$method, "elicitation/create")) {
+      cli::cli_abort(
+        "The MCP server asked for input mcptools can't provide:
+         {.field {request$method}}.",
+        call = call
+      )
+    }
+    if (is.null(transport$callbacks$on_elicit)) {
+      cli::cli_abort(
+        c(
+          "The MCP server asked for input before it can respond.",
+          i = "Supply {.arg on_elicit} to {.fun mcp_connection} to answer."
+        ),
+        call = call
+      )
+    }
+    mcp_elicit(transport, request$params, call = call)
+  })
+}
+
+mcp_max_input_rounds <- 10L
 
 # notifications ----------------------------------------------------------------
 mcp_update_methods <- c(

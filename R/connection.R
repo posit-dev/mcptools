@@ -20,6 +20,9 @@
 #' @param on_update A function to call when the server's tools, prompts, or
 #' resources change, or `NULL` to not listen for changes. See the Callbacks
 #' section.
+#' @param on_elicit A function to answer the server's requests for input from
+#' the user, or `NULL` to tell the server that the client can't answer them.
+#' See the Callbacks section.
 #'
 #' @section Server details:
 #'
@@ -77,7 +80,24 @@
 #'
 #' Messages are read while a request waits for its reply and, when there's
 #' something to listen for, in the background while R is idle, e.g. between
-#' console commands or inside a Shiny app. Errors in callbacks become warnings.
+#' console commands or inside a Shiny app. Errors in these callbacks become
+#' warnings.
+#'
+#' Servers may also ask for input from the user while handling a request, for
+#' example to confirm an action or ask for a missing argument:
+#'
+#' * `on_elicit(request)`: `request` holds the server's `message` for the
+#'   user and its `mode`. In `"form"` mode, `request$requestedSchema` is a JSON
+#'   schema describing the fields to fill in. In `"url"` mode, `request$url` is
+#'   a page the user should visit, e.g. to sign in; show it to the user and
+#'   ask before opening it. Return a list with an `action`, one of `"accept"`,
+#'   `"decline"` (the user said no), or `"cancel"` (the user dismissed the
+#'   request), and, for an accepted form, the user's answers as named
+#'   `content`.
+#'
+#' Supplying `on_elicit` tells the server that the client can answer both
+#' modes. Its errors are raised as errors from the request that the server
+#' was handling.
 #'
 #' @returns
 #' An R6 object with the fields and methods described above.
@@ -105,15 +125,33 @@
 #' )
 #'
 #' conn$close()
+#'
+#' # answer the server's questions in the console
+#' conn <- mcp_connection(
+#'   "example",
+#'   on_elicit = function(request) {
+#'     answer <- readline(paste0(request$message, " (leave empty to decline) "))
+#'     if (!nzchar(answer)) {
+#'       return(list(action = "decline"))
+#'     }
+#'     field <- names(request$requestedSchema$properties)[[1]]
+#'     list(action = "accept", content = rlang::set_names(list(answer), field))
+#'   }
+#' )
 #' }
 #' @export
 mcp_connection <- function(
   server = NULL,
   config = NULL,
   on_progress = NULL,
-  on_update = NULL
+  on_update = NULL,
+  on_elicit = NULL
 ) {
-  callbacks <- mcp_callbacks(on_progress = on_progress, on_update = on_update)
+  callbacks <- mcp_callbacks(
+    on_progress = on_progress,
+    on_update = on_update,
+    on_elicit = on_elicit
+  )
   if (is.list(server)) {
     return(McpConnection$new(
       server,

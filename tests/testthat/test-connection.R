@@ -467,3 +467,148 @@ test_that("errors in callbacks become warnings", {
 test_that("callbacks must be functions", {
   expect_snapshot(mcp_connection(modern_server, on_update = "no"), error = TRUE)
 })
+
+# user input -------------------------------------------------------------------
+test_that("`on_elicit` answers the server's questions (stdio)", {
+  skip_on_cran()
+
+  for (version in c("modern", "legacy")) {
+    requests <- list()
+    conn <- local_features_connection(
+      version,
+      on_elicit = function(request) {
+        requests[[length(requests) + 1]] <<- request
+        list(action = "accept", content = list(name = "octocat"))
+      }
+    )
+
+    expect_equal(tool_named(conn$tools_list(), "ask")(), "hello octocat")
+
+    expect_length(requests, 1)
+    expect_equal(requests[[1]]$mode, "form")
+    expect_equal(requests[[1]]$message, "Your name?")
+    expect_named(requests[[1]]$requestedSchema$properties, "name")
+    expect_named(
+      connection_transport(conn)$capabilities$elicitation,
+      c("form", "url")
+    )
+  }
+})
+
+test_that("declining to answer is passed to the server (stdio)", {
+  skip_on_cran()
+
+  for (version in c("modern", "legacy")) {
+    conn <- local_features_connection(
+      version,
+      on_elicit = function(request) list(action = "decline")
+    )
+    expect_equal(tool_named(conn$tools_list(), "ask")(), "decline")
+  }
+})
+
+test_that("requests for input that can't be answered are errors", {
+  local_modern_http_mock(
+    handlers = list("tools/call" = function(req, message) {
+      method <- message$params$arguments$method
+      mock_json_response(req, jsonrpc_response(message$id, list(
+        resultType = "input_required",
+        inputRequests = list(q = list(method = method, params = named_list()))
+      )))
+    })
+  )
+  ask <- function(conn, method) {
+    conn$request("tools/call", list(name = "x", arguments = list(method = method)))
+  }
+  conn <- mcp_connection(modern_server)
+  answering <- mcp_connection(
+    modern_server,
+    on_elicit = function(request) list(action = "cancel")
+  )
+
+  expect_snapshot(error = TRUE, {
+    ask(conn, "elicitation/create")
+    ask(answering, "sampling/createMessage")
+    ask(answering, "elicitation/create")
+  })
+})
+
+test_that("failed answers are errors, and older servers hear about them", {
+  skip_on_cran()
+
+  conn <- local_features_connection(
+    "legacy",
+    on_elicit = function(request) list(action = "maybe")
+  )
+  expect_snapshot(tool_named(conn$tools_list(), "ask")(), error = TRUE)
+
+  # the server got an answer, so it can still respond
+  expect_equal(tool_named(conn$tools_list(), "slow")(), "done")
+})
+
+test_that("retries carry the answers and the server's state (HTTP)", {
+  seen <- local_modern_http_mock(
+    handlers = list("tools/call" = function(req, message) {
+      if (!is.null(message$params$inputResponses)) {
+        return(NULL)
+      }
+      mock_json_response(req, jsonrpc_response(message$id, list(
+        resultType = "input_required",
+        inputRequests = list(confirm = list(
+          method = "elicitation/create",
+          params = list(mode = "url", message = "Sign in", url = "https://x.test")
+        )),
+        requestState = "opaque"
+      )))
+    })
+  )
+  conn <- mcp_connection(
+    modern_server,
+    on_elicit = function(request) list(action = "accept")
+  )
+
+  expect_equal(conn$tools_list()[[1]](), "ok")
+
+  calls <- Filter(
+    function(r) identical(r$body$method, "tools/call"),
+    seen$requests
+  )
+  expect_length(calls, 2)
+  expect_false(identical(calls[[1]]$body$id, calls[[2]]$body$id))
+  expect_equal(
+    calls[[2]]$body$params$inputResponses,
+    list(confirm = list(action = "accept"))
+  )
+  expect_equal(calls[[2]]$body$params$requestState, "opaque")
+})
+
+test_that("older HTTP servers ask for input on the response stream", {
+  transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
+  transport$protocol_version <- latest_legacy_protocol_version
+  transport$callbacks$on_elicit <- function(request) {
+    list(action = "accept", content = list(ok = TRUE))
+  }
+  answers <- list()
+
+  httr2::local_mocked_responses(function(req) {
+    message <- req$body$data
+    if (identical(message$method, "tools/call")) {
+      return(mock_sse_response(req, list(
+        list(
+          jsonrpc = "2.0",
+          id = "e1",
+          method = "elicitation/create",
+          params = list(message = "OK?", requestedSchema = named_list())
+        ),
+        jsonrpc_response(message$id, list(content = list()))
+      )))
+    }
+    answers[[length(answers) + 1]] <<- message
+    httr2::response(status_code = 202L, url = req$url, method = req$method)
+  })
+
+  mcp_request(transport, "tools/call", list(name = "x"))
+
+  expect_equal(answers[[1]]$id, "e1")
+  expect_equal(answers[[1]]$result, list(action = "accept", content = list(ok = TRUE)))
+})
