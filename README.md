@@ -21,14 +21,12 @@ mcptools:
 <img src="man/figures/r_as_a_server.png" alt="A system architecture diagram showing three main components: Client (left), Server (center), and Session (right). The Client box lists AI coding assistants including Claude Desktop, Claude Code, Copilot Chat in VS Code, and Positron Assistant. The Server is initiated with `mcp_server()` and contains tools for R functions like reading package documentation, running R code, and inspecting global environment objects. Sessions can be configured with `mcp_session()` and can optionally connect to interactive R sessions, with two example projects shown: 'Some R Project' and 'Other R Project'." width="100%" />
 
 When configured with mcptools, MCP-enabled tools like Claude Desktop,
-Claude Code, and VS Code GitHub Copilot can run R code *in the sessions
-you have running* to answer your questions. While the package supports
-configuring arbitrary R functions, you may be interested in the
-[btw](https://posit-dev.github.io/btw/) package’s integrated support for
-mcptools, which provides a default set of tools to to peruse the
-documentation of packages you have installed, check out the objects in
-your global environment, and retrieve metadata about your session and
-platform.
+Claude Code, and VS Code GitHub Copilot can run R code defined as
+[ellmer tools](https://ellmer.tidyverse.org/articles/tool-calling.html).
+While the package supports configuring arbitrary R functions, you may be
+interested in the [btw](https://posit-dev.github.io/btw/) package’s
+integrated support for mcptools, which provides a default set of tools
+to e.g. peruse package documentation.
 
 **R as an MCP client**:
 
@@ -146,20 +144,3 @@ directly to the `$set_tools()` method from ellmer:
     ch$set_tools(mcp_tools())
 
     ch$chat("What issues are open on posit-dev/mcptools?")
-
-## Example
-
-In Claude Desktop, I’ll write the following:
-
-> “From what year is the earliest recorded sample in the `forested` data
-> in my Positron session?”
-
-Without mcptools, Claude couldn’t get far here; by default, it can’t run
-R code and doesn’t have any way to “speak to” my interactive R sessions.
-
-<img src="https://github.com/user-attachments/assets/064df664-2669-498e-a644-fb191a30235f" alt="A screencast of a chat with Claude. After the question is asked, a tool called 'describe data frame' is called with the `data_frame` argument set to `forested`. The results are returned from mcptools as json, which the model then integrates into its response: 'Based on the data structure, I can see there's a `year` column with values ranfing from 1995 to 2024. The earliest recorded sample in the `forested` data is from 1995.'" width="100%" />
-
-Using the package, the model asks to describe the data frame using a
-structure that will show summary statistics from the data. mcptools will
-appropriately route the request to the open Positron session, forwarding
-the results back to the model for it to situate in a response.
