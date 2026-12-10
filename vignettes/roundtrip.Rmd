@@ -64,7 +64,7 @@ ch$chat("What do you see in the reference image?")
 
 ## Deploy an MCP server on Posit Connect
 
-mcptools uses the same `_server.yml` format as plumber2. To deploy an MCP server on Posit Connect, add a `_server.yml` file alongside `tools.R` that looks like this:
+mcptools uses a `_server.yml` format from plumber2. To deploy an MCP server on Posit Connect, add a `_server.yml` file alongside `tools.R` that looks like this:
 
 ```yaml
 engine: mcptools
