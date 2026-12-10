@@ -39,6 +39,8 @@ Register third-party MCP servers with
 context into e.g. [shinychat](https://github.com/posit-dev/shinychat)
 and [querychat](https://posit-dev.github.io/querychat/) apps.
 
+**For a full worked example, see [the `vignette("roundtrip")`
+vignette](https://posit-dev.github.io/mcptools/articles/roundtrip.html).**
 
 ## Installation
 

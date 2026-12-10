@@ -82,6 +82,8 @@ If you cannot set `contentCategory = "mcp"` during deployment, set the MCP categ
 
 Connect deployments run tools inside the deployed R process by default. Session discovery is intended for local desktop R sessions and is disabled by default on Connect.
 
+For a worked example that deploys a tool to Connect and fetches it from another R session, see [Serve and fetch an MCP tool with R](roundtrip.html).
+
 ## Multiple clients and R sessions
 
 While a single client (and potentially a single R session) probably covers many users' use cases, mcptools supports multiple clients and multiple R sessions. For example, for the former, you may be both chatting in Claude Desktop and running Claude Code in a terminal somewhere. Or, in the multiple R sessions situation, you may have two or more Positron instances running at once, with different data science projects in each.
