@@ -70,7 +70,7 @@
 <p>mcptools implements the <a href="https://modelcontextprotocol.io/" class="external-link">Model Context Protocol</a> in R. There are two sides to mcptools:</p>
 <p><strong>R as an MCP server</strong>:</p>
 <p><img src="reference/figures/r_as_a_server.png" alt="A system architecture diagram showing three main components: Client (left), Server (center), and Session (right). The Client box lists AI coding assistants including Claude Desktop, Claude Code, Copilot Chat in VS Code, and Positron Assistant. The Server is initiated with `mcp_server()` and contains tools for R functions like reading package documentation, running R code, and inspecting global environment objects. Sessions can be configured with `mcp_session()` and can optionally connect to interactive R sessions, with two example projects shown: 'Some R Project' and 'Other R Project'." width="100%"></p>
-<p>When configured with mcptools, MCP-enabled tools like Claude Desktop, Claude Code, and VS Code GitHub Copilot can run R code <em>in the sessions you have running</em> to answer your questions. While the package supports configuring arbitrary R functions, you may be interested in the <a href="https://posit-dev.github.io/btw/" class="external-link">btw</a> package’s integrated support for mcptools, which provides a default set of tools to to peruse the documentation of packages you have installed, check out the objects in your global environment, and retrieve metadata about your session and platform.</p>
+<p>When configured with mcptools, MCP-enabled tools like Claude Desktop, Claude Code, and VS Code GitHub Copilot can run R code defined as <a href="https://ellmer.tidyverse.org/articles/tool-calling.html" class="external-link">ellmer tools</a>. While the package supports configuring arbitrary R functions, you may be interested in the <a href="https://posit-dev.github.io/btw/" class="external-link">btw</a> package’s integrated support for mcptools, which provides a default set of tools to e.g. peruse package documentation.</p>
 <p><strong>R as an MCP client</strong>:</p>
 <p><img src="reference/figures/r_as_a_client.png" alt="An architecture diagram showing the Client (left) with R code using the ellmer library to create a chat object and then setting tools from mcp with `mcp_tools()`, and the Server (right) containing third-party tools including GitHub (for reading PRs/Issues), Confluence (for searching), and Google Drive (for searching). Bidirectional arrows indicate communication between the client and server components." width="100%"></p>
 <p>Register third-party MCP servers with <a href="https://ellmer.tidyverse.org/" class="external-link">ellmer</a> chats to integrate additional context into e.g. <a href="https://github.com/posit-dev/shinychat" class="external-link">shinychat</a> and <a href="https://posit-dev.github.io/querychat/" class="external-link">querychat</a> apps.</p>
@@ -136,17 +136,6 @@
 <span id="cb8-3"><a href="#cb8-3" tabindex="-1"></a></span>
 <span id="cb8-4"><a href="#cb8-4" tabindex="-1"></a>ch<span class="sc">$</span><span class="fu">chat</span>(<span class="st">"What issues are open on posit-dev/mcptools?"</span>)</span></code></pre></div>
 </div>
-</div>
-<div class="section level2">
-<h2 id="example">Example<a class="anchor" aria-label="anchor" href="#example"></a>
-</h2>
-<p>In Claude Desktop, I’ll write the following:</p>
-<blockquote>
-<p>“From what year is the earliest recorded sample in the <code>forested</code> data in my Positron session?”</p>
-</blockquote>
-<p>Without mcptools, Claude couldn’t get far here; by default, it can’t run R code and doesn’t have any way to “speak to” my interactive R sessions.</p>
-<p><img src="https://github.com/user-attachments/assets/064df664-2669-498e-a644-fb191a30235f" alt="A screencast of a chat with Claude. After the question is asked, a tool called 'describe data frame' is called with the `data_frame` argument set to `forested`. The results are returned from mcptools as json, which the model then integrates into its response: 'Based on the data structure, I can see there's a `year` column with values ranfing from 1995 to 2024. The earliest recorded sample in the `forested` data is from 1995.'" width="100%"></p>
-<p>Using the package, the model asks to describe the data frame using a structure that will show summary statistics from the data. mcptools will appropriately route the request to the open Positron session, forwarding the results back to the model for it to situate in a response.</p>
 </div>
 </div>
   </main><aside class="col-md-3"><div class="links">
