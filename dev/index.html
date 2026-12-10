@@ -41,7 +41,8 @@
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
-<li><a class="dropdown-item" href="articles/server.html">R as an MCP server</a></li>
+<li><a class="dropdown-item" href="articles/roundtrip.html">The whole game: Serve and fetch an MCP tool with R</a></li>
+    <li><a class="dropdown-item" href="articles/server.html">R as an MCP server</a></li>
   </ul>
 </li>
 <li class="nav-item"><a class="nav-link" href="news/index.html">Changelog</a></li>
@@ -73,6 +74,7 @@
 <p><strong>R as an MCP client</strong>:</p>
 <p><img src="reference/figures/r_as_a_client.png" alt="An architecture diagram showing the Client (left) with R code using the ellmer library to create a chat object and then setting tools from mcp with `mcp_tools()`, and the Server (right) containing third-party tools including GitHub (for reading PRs/Issues), Confluence (for searching), and Google Drive (for searching). Bidirectional arrows indicate communication between the client and server components." width="100%"></p>
 <p>Register third-party MCP servers with <a href="https://ellmer.tidyverse.org/" class="external-link">ellmer</a> chats to integrate additional context into e.g. <a href="https://github.com/posit-dev/shinychat" class="external-link">shinychat</a> and <a href="https://posit-dev.github.io/querychat/" class="external-link">querychat</a> apps.</p>
+<p><strong>For a full worked example, see <a href="https://posit-dev.github.io/mcptools/articles/roundtrip.html">the <code>vignette("roundtrip")</code> vignette</a>.</strong></p>
 <div class="section level2">
 <h2 id="installation">Installation<a class="anchor" aria-label="anchor" href="#installation"></a>
 </h2>

@@ -127,6 +127,10 @@ Connect deployments run tools inside the deployed R process by default.
 Session discovery is intended for local desktop R sessions and is
 disabled by default on Connect.
 
+For a worked example that deploys a tool to Connect and fetches it from
+another R session, see [Serve and fetch an MCP tool with
+R](https://posit-dev.github.io/mcptools/dev/articles/roundtrip.md).
+
 ## Multiple clients and R sessions
 
 While a single client (and potentially a single R session) probably
