@@ -25,7 +25,12 @@ mcp_transport_http_send <- function(
     on.exit(close(resp), add = TRUE)
   }
 
-  mcp_transport_http_store_session(transport, resp, message = message, call = call)
+  mcp_transport_http_store_session(
+    transport,
+    resp,
+    message = message,
+    call = call
+  )
   status <- httr2::resp_status(resp)
 
   if (status == 404L && !is.null(transport$session_id)) {
@@ -62,7 +67,12 @@ mcp_transport_http_send <- function(
     # if that token is also rejected, retry once more forcing fresh auth.
     if (
       auth_retry &&
-        mcp_oauth_authorize_from_challenge(transport, resp, reauth = reauth, call = call)
+        mcp_oauth_authorize_from_challenge(
+          transport,
+          resp,
+          reauth = reauth,
+          call = call
+        )
     ) {
       return(mcp_transport_http_send(
         transport,
@@ -104,7 +114,12 @@ mcp_transport_http_send <- function(
   content_type <- httr2::resp_content_type(resp) %||% ""
 
   if (grepl("text/event-stream", content_type, fixed = TRUE)) {
-    return(mcp_transport_http_read_sse(transport, resp, message$id, call = call))
+    return(mcp_transport_http_read_sse(
+      transport,
+      resp,
+      message$id,
+      call = call
+    ))
   }
 
   mcp_transport_http_read_json(resp, message$id, call = call)
@@ -367,7 +382,11 @@ mcp_validate_http_session_id <- function(session_id, call = caller_env()) {
   )
 }
 
-mcp_transport_http_read_json <- function(resp, request_id, call = caller_env()) {
+mcp_transport_http_read_json <- function(
+  resp,
+  request_id,
+  call = caller_env()
+) {
   body <- mcp_transport_http_read_raw(resp)
 
   if (length(body) == 0L) {
@@ -418,11 +437,21 @@ mcp_transport_http_read_raw <- function(resp) {
 # requests or notifications until the JSON-RPC response for `request_id` arrives.
 # Stream resumability (Last-Event-ID reconnect) is intentionally unsupported: if
 # the stream ends before the response, that is a transport loss.
-mcp_transport_http_read_sse <- function(transport, resp, request_id, call = caller_env()) {
+mcp_transport_http_read_sse <- function(
+  transport,
+  resp,
+  request_id,
+  call = caller_env()
+) {
   if (!inherits(resp$body, "connection")) {
     events <- mcp_parse_sse_events(rawToChar(httr2::resp_body_raw(resp)))
     for (event in events) {
-      routed <- mcp_transport_http_route_sse_event(transport, event, request_id, call = call)
+      routed <- mcp_transport_http_route_sse_event(
+        transport,
+        event,
+        request_id,
+        call = call
+      )
       if (!is.null(routed)) {
         return(routed)
       }
@@ -447,7 +476,12 @@ mcp_transport_http_read_sse <- function(transport, resp, request_id, call = call
       next
     }
 
-    routed <- mcp_transport_http_route_sse_event(transport, event, request_id, call = call)
+    routed <- mcp_transport_http_route_sse_event(
+      transport,
+      event,
+      request_id,
+      call = call
+    )
     if (!is.null(routed)) {
       return(routed)
     }
@@ -467,7 +501,11 @@ mcp_resp_stream_sse <- function(resp, call = caller_env()) {
   )
 }
 
-mcp_sse_transport_loss <- function(message, call = caller_env(), parent = NULL) {
+mcp_sse_transport_loss <- function(
+  message,
+  call = caller_env(),
+  parent = NULL
+) {
   cli::cli_abort(
     message,
     class = "mcptools_sse_transport_lost",
@@ -476,7 +514,12 @@ mcp_sse_transport_loss <- function(message, call = caller_env(), parent = NULL) 
   )
 }
 
-mcp_transport_http_route_sse_event <- function(transport, event, request_id, call = caller_env()) {
+mcp_transport_http_route_sse_event <- function(
+  transport,
+  event,
+  request_id,
+  call = caller_env()
+) {
   if (!nzchar(event$data)) {
     return(NULL)
   }
@@ -529,25 +572,25 @@ mcp_parse_sse_event <- function(text) {
   list(data = paste(data, collapse = "\n"))
 }
 
-mcp_client_route_server_message <- function(transport, message, request_id, call = caller_env()) {
+mcp_client_route_server_message <- function(
+  transport,
+  message,
+  request_id,
+  call = caller_env()
+) {
   if (mcp_message_is_response(message)) {
     return(mcp_validate_jsonrpc_response(message, request_id, call = call))
   }
 
-  if (is.null(message$method)) {
-    return(NULL)
-  }
-
-  if (is.null(message$id)) {
-    return(NULL)
-  }
-
-  response <- mcp_client_handle_server_request(message)
-  mcp_transport_http_send(transport, response, expect_response = FALSE, call = call)
+  mcp_client_dispatch(transport, message, call = call)
   NULL
 }
 
-mcp_validate_jsonrpc_response <- function(message, request_id, call = caller_env()) {
+mcp_validate_jsonrpc_response <- function(
+  message,
+  request_id,
+  call = caller_env()
+) {
   if (!mcp_message_is_response(message)) {
     cli::cli_abort(
       "MCP server returned a JSON-RPC message that was not a response.",
@@ -578,17 +621,6 @@ mcp_jsonrpc_id_equal <- function(x, y) {
 
 mcp_message_is_response <- function(message) {
   !is.null(message$id) && (!is.null(message$result) || !is.null(message$error))
-}
-
-mcp_client_handle_server_request <- function(message) {
-  if (identical(message$method, "ping")) {
-    return(jsonrpc_response(message$id, result = named_list()))
-  }
-
-  jsonrpc_response(
-    message$id,
-    error = list(code = -32601, message = "Method not found")
-  )
 }
 
 # Returns the JSON-RPC error in the body of an HTTP error response, or `NULL`
@@ -779,7 +811,12 @@ mcp_schema_header_params <- function(
     } else {
       params <- c(
         params,
-        mcp_schema_header_params(node[[i]], path, reachable = FALSE, call = call)
+        mcp_schema_header_params(
+          node[[i]],
+          path,
+          reachable = FALSE,
+          call = call
+        )
       )
     }
   }

@@ -20,8 +20,10 @@ to the \verb{$set_tools()} method of an \link[ellmer:Chat]{ellmer::Chat} object.
 \code{config} doesn't exist, an error.
 
 Each tool's \code{annotations} hold the server's title and hints, named as in
-\code{\link[ellmer:tool_annotations]{ellmer::tool_annotations()}}, and the tool's \verb{_meta} as
-\code{annotations[["_meta"]]}. A result's \verb{_meta} fields are merged into the
+\code{\link[ellmer:tool_annotations]{ellmer::tool_annotations()}}, the tool's \verb{_meta} as
+\code{annotations[["_meta"]]}, and the name of the server it came from as
+\code{annotations$mcp_server}. Servers that don't advertise the tools capability
+contribute no tools. A result's \verb{_meta} fields are merged into the
 \link[ellmer:ContentToolResult]{ellmer::ContentToolResult}'s \code{extra}, which the model doesn't see, so a
 server can set \verb{_meta.display} to customize how shinychat shows the result.
 }
@@ -154,4 +156,7 @@ file.remove(config_file)
 This function implements R as an MCP \emph{client}. To use R as an MCP \emph{server},
 i.e. to provide apps like Claude Desktop or Claude Code with access to
 R-based tools, see \code{\link[=mcp_server]{mcp_server()}}.
+
+To work with one server directly, including its resources and prompts, see
+\code{\link[=mcp_connection]{mcp_connection()}}.
 }

@@ -59,6 +59,7 @@ local_streamable_http_mock_server <- function(
   require_bearer = FALSE,
   bearer_token = "mock-token",
   meta = FALSE,
+  get_sse = FALSE,
   env = parent.frame()
 ) {
   port <- httpuv::randomPort()
@@ -73,7 +74,8 @@ local_streamable_http_mock_server <- function(
       post_sse = post_sse,
       require_bearer = require_bearer,
       bearer_token = bearer_token,
-      meta = meta
+      meta = meta,
+      get_sse = get_sse
     ),
     config_file,
     auto_unbox = TRUE,
@@ -205,7 +207,7 @@ local_mcp_config <- function(name, server, env = parent.frame()) {
   withr::defer(
     {
       if (name %in% names(the$mcp_servers)) {
-        try(mcp_transport_close(the$mcp_servers[[name]]$transport))
+        try(the$mcp_servers[[name]]$connection$close())
       }
       the$mcp_servers <- old_servers
     },
@@ -213,6 +215,15 @@ local_mcp_config <- function(name, server, env = parent.frame()) {
   )
 
   config_file
+}
+
+connection_transport <- function(connection) {
+  connection$.__enclos_env__$private$transport
+}
+
+# The transport of the connection `mcp_tools()` opened to server `name`.
+registered_transport <- function(name) {
+  connection_transport(the$mcp_servers[[name]]$connection)
 }
 
 wait_for_mcp_http_server <- function(process, url, timeout = 30) {
@@ -280,6 +291,8 @@ unsupported_version_response <- function(req, message, supported) {
 local_modern_http_mock <- function(
   tools = NULL,
   handlers = list(),
+  capabilities = list(tools = named_list()),
+  instructions = NULL,
   env = parent.frame()
 ) {
   seen <- new.env(parent = emptyenv())
@@ -290,13 +303,14 @@ local_modern_http_mock <- function(
       inputSchema = list(type = "object", properties = named_list())
     ))
 
-  discover_result <- list(
+  discover_result <- drop_nulls(list(
     resultType = "complete",
     supportedVersions = list(latest_modern_protocol_version),
-    capabilities = list(tools = named_list()),
+    capabilities = capabilities,
+    instructions = instructions,
     ttlMs = 0,
     cacheScope = "public"
-  )
+  ))
   discover_result[["_meta"]] <- set_names(
     list(list(name = "modern", version = "1.0.0")),
     meta_server_info
@@ -354,6 +368,83 @@ local_modern_http_mock <- function(
   seen
 }
 
+mock_sse_response <- function(req, messages) {
+  events <- vapply(
+    messages,
+    function(message) paste0("data: ", to_json(message), "\n\n"),
+    character(1)
+  )
+  httr2::response(
+    status_code = 200L,
+    url = req$url,
+    method = req$method,
+    headers = list("Content-Type" = "text/event-stream"),
+    body = charToRaw(paste(events, collapse = ""))
+  )
+}
+
+# A connection to the server in fixtures/stdio-features-server.R.
+local_features_connection <- function(
+  version = c("modern", "legacy"),
+  ...,
+  timeout = 10,
+  env = parent.frame()
+) {
+  version <- match.arg(version)
+  conn <- mcp_connection(
+    list(
+      command = rscript_binary(),
+      args = c(
+        "--vanilla",
+        test_path("fixtures", "stdio-features-server.R"),
+        version
+      ),
+      timeout = timeout
+    ),
+    ...
+  )
+  withr::defer(conn$close(), envir = env)
+  conn
+}
+
+# Runs the later event loop until `condition()` is true.
+wait_until <- function(condition, timeout = 10) {
+  deadline <- Sys.time() + timeout
+  while (!condition()) {
+    if (Sys.time() > deadline) {
+      cli::cli_abort("Timed out waiting for a condition.")
+    }
+    later::run_now(0.05)
+  }
+  invisible(TRUE)
+}
+
 tools_list_request <- function(id = 2L) {
   list(jsonrpc = "2.0", id = id, method = "tools/list")
+}
+
+tool_named <- function(tools, name) {
+  tools[[which(vapply(tools, function(t) t@name, character(1)) == name)]]
+}
+
+# Runs the later event loop until `promise` settles, then returns its value or
+# signals its error.
+wait_for_promise <- function(promise, timeout = 10) {
+  state <- new_environment(list(done = FALSE))
+  promises::then(
+    promise,
+    function(value) {
+      state$value <- value
+      state$done <- TRUE
+    },
+    onRejected = function(error) {
+      state$error <- error
+      state$done <- TRUE
+    }
+  )
+  wait_until(function() state$done, timeout = timeout)
+  if (!is.null(state$error)) {
+    stop(state$error)
+  }
+  state$value
 }

@@ -1,11 +1,10 @@
 # This file implements R as the _client_.
 
 # tools ------------------------------------------------------------------------
-# each named entry is:
-# name: the name of the server (from the config)
-# transport: the MCP transport object
-# tools: a named list of tools
-# id: the next jsonrpc message id
+# The connections opened by `mcp_tools()`, named by server. Each entry is:
+# connection: the `McpConnection`
+# call_tool: the connection's function for calling a tool
+# tools: the ellmer tools from the connection
 the$mcp_servers <- list()
 
 #' R as a client: Define ellmer tools from MCP servers
@@ -28,6 +27,9 @@ the$mcp_servers <- list()
 #' This function implements R as an MCP _client_. To use R as an MCP _server_,
 #' i.e. to provide apps like Claude Desktop or Claude Code with access to
 #' R-based tools, see [mcp_server()].
+#'
+#' To work with one server directly, including its resources and prompts, see
+#' [mcp_connection()].
 #'
 #' @section Configuration:
 #'
@@ -135,8 +137,10 @@ the$mcp_servers <- list()
 #' `config` doesn't exist, an error.
 #'
 #' Each tool's `annotations` hold the server's title and hints, named as in
-#' [ellmer::tool_annotations()], and the tool's `_meta` as
-#' `annotations[["_meta"]]`. A result's `_meta` fields are merged into the
+#' [ellmer::tool_annotations()], the tool's `_meta` as
+#' `annotations[["_meta"]]`, and the name of the server it came from as
+#' `annotations$mcp_server`. Servers that don't advertise the tools capability
+#' contribute no tools. A result's `_meta` fields are merged into the
 #' [ellmer::ContentToolResult]'s `extra`, which the model doesn't see, so a
 #' server can set `_meta.display` to customize how shinychat shows the result.
 #'
@@ -253,19 +257,42 @@ error_no_mcp_config <- function(call) {
 
 add_mcp_server <- function(config, name, call = caller_env()) {
   if (name %in% names(the$mcp_servers)) {
-    mcp_transport_close(the$mcp_servers[[name]]$transport, call = call)
-    the$mcp_servers[[name]] <- NULL
+    the$mcp_servers[[name]]$connection$close()
   }
 
+  connection <- McpConnection$new(
+    config,
+    name = name,
+    registered = TRUE,
+    call = call
+  )
+
+  tools <- list()
+  if ("tools" %in% names(connection$capabilities)) {
+    tools <- connection$tools_list()
+  }
+  the$mcp_servers[[name]]$tools <- tools
+
+  the$mcp_servers[[name]]
+}
+
+# Starts a transport for one server's config and connects to the server.
+# `callbacks` are the functions described in `mcp_connection()`.
+mcp_transport_open <- function(
+  config,
+  callbacks = list(),
+  call = caller_env()
+) {
   transport <- mcp_transport(config, call = call)
   transport$capabilities <- mcp_config_capabilities(
     config$capabilities,
     call = call
   )
-  ignore_tools <- mcp_ignore_tools(
-    config$ignore_tools %||% character(),
-    call = call
-  )
+  transport$callbacks <- callbacks
+  if (!is.null(callbacks$on_elicit)) {
+    transport$capabilities$elicitation <- transport$capabilities$elicitation %||%
+      list(form = named_list(), url = named_list())
+  }
 
   if (identical(transport$type, "stdio")) {
     process <- transport$process
@@ -282,12 +309,7 @@ add_mcp_server <- function(config, name, call = caller_env()) {
 
   # Fail gracefully if the process failed on startup (#82)
   tryCatch(
-    {
-      mcp_transport_connect(transport, call = call)
-      tools <- mcp_request_tools_list_all(transport, call = call)
-      tools <- mcp_filter_tools(tools, ignore_tools, call = call)
-      tools <- mcp_filter_header_tools(transport, tools)
-    },
+    mcp_transport_connect(transport, call = call),
     error = function(e) {
       if (
         identical(transport$type, "stdio") &&
@@ -307,16 +329,7 @@ add_mcp_server <- function(config, name, call = caller_env()) {
     }
   )
 
-  the$mcp_servers[[name]] <- list(
-    name = name,
-    type = transport$type,
-    transport = transport,
-    process = transport$process,
-    tools = tools,
-    ignore_tools = ignore_tools
-  )
-
-  the$mcp_servers[[name]]
+  transport
 }
 
 # transports -------------------------------------------------------------------
@@ -357,7 +370,9 @@ mcp_transport_stdio <- function(config, call = caller_env()) {
     process = process,
     timeout = timeout,
     protocol_version = NULL,
-    next_id = 1L
+    next_id = 1L,
+    pending = list(),
+    callbacks = list()
   )
 }
 
@@ -400,6 +415,8 @@ mcp_transport_http <- function(config, call = caller_env()) {
     session_id = NULL,
     protocol_version = NULL,
     next_id = 1L,
+    pending = list(),
+    callbacks = list(),
     tool_param_headers = list(),
     http_request_active = FALSE,
     oauth_metadata = NULL,
@@ -420,7 +437,12 @@ mcp_transport_request <- function(transport, message, call = caller_env()) {
     ))
   }
 
-  mcp_transport_stdio_send(transport, message, expect_response = TRUE)
+  mcp_transport_stdio_send(
+    transport,
+    message,
+    expect_response = TRUE,
+    call = call
+  )
 }
 
 mcp_transport_notify <- function(transport, message, call = caller_env()) {
@@ -437,6 +459,11 @@ mcp_transport_notify <- function(transport, message, call = caller_env()) {
 }
 
 mcp_transport_close <- function(transport, call = caller_env()) {
+  mcp_cancel_requests(transport, mcp_closed_error(call = NULL), notify = FALSE)
+  transport$closed <- TRUE
+  transport$listen <- NULL
+  mcp_transport_cancel_streams(transport)
+
   if (identical(transport$type, "http")) {
     return(mcp_transport_http_close(transport, call = call))
   }
@@ -449,7 +476,36 @@ mcp_transport_close <- function(transport, call = caller_env()) {
 # servers on the 2026-07-28 release or later carry the protocol version and
 # client details in `_meta`; over HTTP, the transport mirrors them into headers.
 mcp_request <- function(transport, method, params = NULL, call = caller_env()) {
+  for (round in seq_len(mcp_max_input_rounds)) {
+    response <- mcp_request_once(transport, method, params, call = call)
+    if (!identical(response$result$resultType, "input_required")) {
+      mcp_check_result_type(response, call = call)
+      return(response)
+    }
+
+    params <- mcp_input_retry_params(
+      transport,
+      params,
+      response$result,
+      call = call
+    )
+  }
+
+  mcp_abort_input_rounds(call = call)
+}
+
+mcp_request_once <- function(transport, method, params, call = caller_env()) {
   message <- mcp_message(transport, method, params)
+  mcp_track_progress(transport, message)
+  blocking <- transport$blocking
+  transport$blocking <- TRUE
+  on.exit(
+    {
+      mcp_untrack_progress(transport, message)
+      transport$blocking <- blocking
+    },
+    add = TRUE
+  )
 
   response <- tryCatch(
     mcp_transport_request(transport, message, call = call),
@@ -459,7 +515,6 @@ mcp_request <- function(transport, method, params = NULL, call = caller_env()) {
     }
   )
 
-  mcp_check_result_type(response, call = call)
   response
 }
 
@@ -469,18 +524,31 @@ mcp_message <- function(
   params = NULL,
   version = transport$protocol_version
 ) {
+  id <- mcp_next_id(transport)
+  meta <- params[["_meta"]] %||% named_list()
+
   if (is_modern_protocol_version(version)) {
-    meta <- params[["_meta"]] %||% named_list()
     meta[[meta_protocol_version]] <- version
     meta[[meta_client_capabilities]] <- transport$capabilities %||% named_list()
     meta[[meta_client_info]] <- mcp_client_info()
+  }
+
+  # Request ids are unique among active requests, as progress tokens must be.
+  if (
+    !is.null(transport$callbacks$on_progress) &&
+      !method %in% c("server/discover", "subscriptions/listen")
+  ) {
+    meta$progressToken <- id
+  }
+
+  if (length(meta) > 0) {
     params <- params %||% named_list()
     params[["_meta"]] <- meta
   }
 
   drop_nulls(list(
     jsonrpc = "2.0",
-    id = mcp_next_id(transport),
+    id = id,
     method = method,
     params = params
   ))
@@ -503,16 +571,6 @@ mcp_check_result_type <- function(response, call = caller_env()) {
   result_type <- response$result$resultType
   if (is.null(result_type) || identical(result_type, "complete")) {
     return(invisible(response))
-  }
-
-  if (identical(result_type, "input_required")) {
-    cli::cli_abort(
-      c(
-        "The MCP server asked for input before it can respond.",
-        i = "mcptools can't provide input to MCP servers yet."
-      ),
-      call = call
-    )
   }
 
   cli::cli_abort(
@@ -991,27 +1049,34 @@ mcp_transport_store_initialize <- function(
   invisible(transport)
 }
 
-mcp_request_tools_list_all <- function(transport, call = caller_env()) {
-  tools <- list()
+# Sends a paginated list request, e.g. `tools/list`, and combines the `field`
+# entries of each page's result.
+mcp_request_list_all <- function(
+  transport,
+  method,
+  field,
+  call = caller_env()
+) {
+  items <- list()
   next_cursor <- NULL
   max_pages <- mcp_tools_list_max_pages()
 
   for (page in seq_len(max_pages)) {
     params <- if (!is.null(next_cursor)) list(cursor = next_cursor)
-    response <- mcp_request(transport, "tools/list", params, call = call)
+    response <- mcp_request(transport, method, params, call = call)
 
     if (!is.null(response$error)) {
       msg <- response$error$message
       cli::cli_abort(
         c(
-          "MCP tools/list failed.",
+          "MCP {method} failed.",
           if (!is.null(msg)) c(i = "Server message: {msg}.")
         ),
         call = call
       )
     }
 
-    tools <- c(tools, response$result$tools %||% list())
+    items <- c(items, response$result[[field]] %||% list())
     next_cursor <- response$result$nextCursor
 
     if (is.null(next_cursor) || !nzchar(next_cursor)) {
@@ -1020,15 +1085,15 @@ mcp_request_tools_list_all <- function(transport, call = caller_env()) {
 
     if (page == max_pages) {
       cli::cli_warn(c(
-        "MCP server returned more than {max_pages} pages of tools; stopping \\
-         pagination and using the tools collected so far.",
+        "MCP server returned more than {max_pages} pages for {.field {method}}; \\
+         stopping pagination and using the results collected so far.",
         i = "Set the {.envvar MCPTOOLS_TOOLS_LIST_MAX_PAGES} environment \\
              variable to raise the cap."
       ))
     }
   }
 
-  tools
+  items
 }
 
 mcp_tools_list_max_pages <- function() {
@@ -1184,33 +1249,31 @@ mcp_inherited_env_vars <- function() {
 # ellmer tools -----------------------------------------------------------------
 servers_as_ellmer_tools <- function() {
   unname(unlist(
-    lapply(the$mcp_servers, server_as_ellmer_tools),
+    lapply(the$mcp_servers, function(server) server$tools),
     recursive = FALSE
   ))
 }
 
-server_as_ellmer_tools <- function(server) {
-  tools <- server$tools
-
+# `call_tool` is a function of a tool name and a list of arguments that sends
+# `tools/call` and converts the result.
+mcp_tools_as_ellmer <- function(tools, server, call_tool) {
   tools_out <- list()
   for (i in seq_along(tools)) {
     tool <- tools[[i]]
     tool_arguments <- as_ellmer_types(tool)
-    tools_out[[i]] <- do.call(
-      ellmer::tool,
-      c(
-        list(
-          fun = tool_ref(
-            server = server$name,
-            tool = tool$name,
-            arguments = names(tool_arguments)
-          ),
-          description = tool$description,
-          arguments = tool_arguments,
-          name = tool$name,
-          annotations = mcp_tool_annotations_as_ellmer(tool)
-        )
-      )
+    annotations <- mcp_tool_annotations_as_ellmer(tool)
+    annotations$mcp_server <- server
+    tools_out[[i]] <- ellmer::tool(
+      fun = tool_ref(
+        call_tool = call_tool,
+        tool = tool$name,
+        arguments = names(tool_arguments)
+      ),
+      # optional in MCP, but required by ellmer
+      description = tool$description %||% "",
+      arguments = tool_arguments,
+      name = tool$name,
+      annotations = annotations
     )
   }
 
@@ -1359,10 +1422,10 @@ as_ellmer_type_from_schema <- function(prop_def, required) {
 }
 
 # the output of this function is the function that the ellmer tool will
-# reference. it has the "right" argument formals and carries along the server
-# and tool it's associated with; when the outputted function is called, it just
-# invokes the right tool from `the$mcp_servers` with the supplied arguments
-tool_ref <- function(server, tool, arguments) {
+# reference. it has the "right" argument formals and carries along the tool
+# it's associated with; when the outputted function is called, it just
+# passes the supplied arguments to `call_tool`
+tool_ref <- function(call_tool, tool, arguments) {
   f <- function() {}
   formals(f) <- setNames(
     rep(list(quote(expr = )), length(arguments)),
@@ -1373,45 +1436,12 @@ tool_ref <- function(server, tool, arguments) {
     {
       call_info <- match.call()
       tool_args <- lapply(call_info[-1], eval)
-      do.call(
-        call_tool,
-        c(tool_args, list(server = server_val, tool = tool_val))
-      )
+      call_tool(tool_val, tool_args)
     },
-    list(server_val = server, tool_val = tool)
+    list(tool_val = tool)
   )
 
   f
-}
-
-call_tool <- function(..., server, tool) {
-  mcp_check_tool_not_ignored(server, tool)
-
-  params <- list(name = tool)
-  arguments <- list(...)
-  if (length(arguments) > 0) {
-    params$arguments <- arguments
-  }
-
-  response <- mcp_request(
-    the$mcp_servers[[server]]$transport,
-    "tools/call",
-    params
-  )
-
-  mcp_tool_result_as_ellmer(response)
-}
-
-mcp_check_tool_not_ignored <- function(server, tool, call = caller_env()) {
-  ignore_tools <- the$mcp_servers[[server]]$ignore_tools %||% character()
-  if (!mcp_tool_ignored(tool, ignore_tools)) {
-    return(invisible(TRUE))
-  }
-
-  cli::cli_abort(
-    "MCP tool is ignored and cannot be called: {.val {tool}}.",
-    call = call
-  )
 }
 
 mcp_tool_result_as_ellmer <- function(response) {
@@ -1610,7 +1640,8 @@ mcp_transport_stdio_send <- function(
   transport,
   message,
   expect_response = TRUE,
-  timeout = transport$timeout
+  timeout = transport$timeout,
+  call = caller_env()
 ) {
   json_msg <- jsonlite::toJSON(message, auto_unbox = TRUE)
   mcp_log_json_message("FROM CLIENT: ", message)
@@ -1623,22 +1654,22 @@ mcp_transport_stdio_send <- function(
   process <- transport$process
   deadline <- Sys.time() + (timeout %||% Inf)
 
+  # The reply arrives through the dispatcher, like replies to requests waiting
+  # in the background; once this function returns, a late reply is dropped.
+  reply <- new_environment()
+  mcp_expect_reply(transport, message$id, function(response) {
+    reply$response <- response
+  })
+  on.exit(mcp_unexpect_reply(transport, message$id), add = TRUE)
+
   while (Sys.time() < deadline) {
     process$poll_io(200)
     alive <- process$is_alive()
     lines <- process$read_output_lines()
+    mcp_transport_stdio_dispatch(transport, lines, call = call)
 
-    for (line in lines) {
-      mcp_log_json_text("FROM SERVER: ", line)
-      response <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
-      # anything else is a notification, a server request, or a stale reply
-      if (
-        is.list(response) &&
-          mcp_message_is_response(response) &&
-          mcp_jsonrpc_id_equal(response$id, message$id)
-      ) {
-        return(response)
-      }
+    if (!is.null(reply$response)) {
+      return(reply$response)
     }
 
     if (length(lines) == 0 && !(alive && process$is_incomplete_output())) {

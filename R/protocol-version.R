@@ -32,6 +32,7 @@ meta_protocol_version <- "io.modelcontextprotocol/protocolVersion"
 meta_client_capabilities <- "io.modelcontextprotocol/clientCapabilities"
 meta_client_info <- "io.modelcontextprotocol/clientInfo"
 meta_server_info <- "io.modelcontextprotocol/serverInfo"
+meta_subscription_id <- "io.modelcontextprotocol/subscriptionId"
 
 negotiate_protocol_version <- function(client_version) {
   if (client_version %in% legacy_protocol_versions) {

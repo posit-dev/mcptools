@@ -368,7 +368,7 @@ test_that("mcp_tools() supports Streamable HTTP JSON responses", {
           message$id,
           result = list(
             protocolVersion = latest_legacy_protocol_version,
-            capabilities = named_list(),
+            capabilities = list(tools = named_list()),
             serverInfo = list(name = "remote-server", version = "1.0.0")
           )
         )))
@@ -443,7 +443,7 @@ test_that("mcp_tools() supports Streamable HTTP JSON responses", {
   expect_length(tools, 1)
   expect_equal(tools[[1]]@name, "echo")
   expect_equal(
-    call_tool(text = "hi", server = "remote", tool = "echo"),
+    tools[[1]](text = "hi"),
     "echo: hi"
   )
   expect_equal(
@@ -503,7 +503,7 @@ test_that("tools/list pagination is capped and warns referencing the envvar", {
   })
 
   expect_warning(
-    result <- mcp_request_tools_list_all(transport),
+    result <- mcp_request_list_all(transport, "tools/list", "tools"),
     "MCPTOOLS_TOOLS_LIST_MAX_PAGES"
   )
   expect_equal(pages, 3L)
@@ -531,7 +531,7 @@ test_that("tools/list server error messages are surfaced literally, never evalua
     )
   })
 
-  err <- expect_error(mcp_request_tools_list_all(transport))
+  err <- expect_error(mcp_request_list_all(transport, "tools/list", "tools"))
 
   expect_identical(Sys.getenv("MCPTOOLS_INJECTION_CANARY"), "")
   expect_match(conditionMessage(err), "{Sys.setenv", fixed = TRUE)
@@ -610,7 +610,11 @@ test_that("reinitializing after a session 404 declares the same capabilities", {
   httr2::local_mocked_responses(function(req) {
     message <- req$body$data
     if (identical(req$headers$`MCP-Session-Id`, "old-session")) {
-      return(httr2::response(status_code = 404L, url = req$url, method = req$method))
+      return(httr2::response(
+        status_code = 404L,
+        url = req$url,
+        method = req$method
+      ))
     }
     if (identical(message$method, "initialize")) {
       initialize_params <<- message$params
@@ -729,8 +733,7 @@ test_that("Streamable HTTP mock server supports JSON responses and cleanup", {
   )
   withr::defer({
     if ("mock_remote" %in% names(the$mcp_servers)) {
-      mcp_transport_close(the$mcp_servers[["mock_remote"]]$transport)
-      the$mcp_servers[["mock_remote"]] <- NULL
+      the$mcp_servers[["mock_remote"]]$connection$close()
     }
   })
 
@@ -739,11 +742,10 @@ test_that("Streamable HTTP mock server supports JSON responses and cleanup", {
   expect_length(tools, 1)
   expect_equal(tools[[1]]@name, "echo")
   expect_equal(
-    call_tool(text = "hi", server = "mock_remote", tool = "echo"),
+    tools[[1]](text = "hi"),
     "echo: hi"
   )
-  expect_true(mcp_transport_close(the$mcp_servers[["mock_remote"]]$transport))
-  the$mcp_servers[["mock_remote"]] <- NULL
+  expect_true(the$mcp_servers[["mock_remote"]]$connection$close())
 
   requests <- server$requests()
   posts <- Filter(function(request) identical(request$method, "POST"), requests)
@@ -792,8 +794,7 @@ test_that("Streamable HTTP roundtrip carries capabilities and _meta", {
   )
   withr::defer({
     if ("mock_apps" %in% names(the$mcp_servers)) {
-      mcp_transport_close(the$mcp_servers[["mock_apps"]]$transport)
-      the$mcp_servers[["mock_apps"]] <- NULL
+      the$mcp_servers[["mock_apps"]]$connection$close()
     }
   })
 
@@ -804,7 +805,7 @@ test_that("Streamable HTTP roundtrip carries capabilities and _meta", {
     "ui://mock/echo"
   )
 
-  result <- call_tool(text = "hi", server = "mock_apps", tool = "echo")
+  result <- tools[[1]](text = "hi")
   expect_equal(result@value, "echo: hi")
   expect_equal(result@extra$trace, "mock-trace")
 
@@ -876,13 +877,13 @@ test_that("mcp_tools() speaks the 2026-07-28 release to mcp_server() (http)", {
   config_file <- local_mcp_config("modern_http", list(url = url))
 
   tools <- mcp_tools(config_file)
-  transport <- the$mcp_servers[["modern_http"]]$transport
+  transport <- registered_transport("modern_http")
 
   expect_equal(transport$protocol_version, latest_modern_protocol_version)
   expect_null(transport$session_id)
   expect_equal(tools[[1]]@name, "echo")
   expect_equal(
-    call_tool(text = "hi", server = "modern_http", tool = "echo"),
+    tools[[1]](text = "hi"),
     "echo: hi"
   )
 })
@@ -1033,7 +1034,7 @@ test_that("tools mirror `x-mcp-header` arguments into headers", {
   )
 
   mcp_transport_connect(transport)
-  tools <- mcp_request_tools_list_all(transport)
+  tools <- mcp_request_list_all(transport, "tools/list", "tools")
   expect_snapshot(tools <- mcp_filter_header_tools(transport, tools))
   expect_equal(vapply(tools, function(t) t$name, character(1)), "query")
 
@@ -1157,17 +1158,23 @@ test_that("an unsupported-version reply to the handshake triggers a new probe", 
   discover <- function(req, message) {
     discovers <<- discovers + 1L
     if (discovers == 1L) {
-      return(httr2::response(status_code = 400L, url = req$url, method = req$method))
+      return(httr2::response(
+        status_code = 400L,
+        url = req$url,
+        method = req$method
+      ))
     }
     NULL
   }
   initialize <- function(req, message) {
     unsupported_version_response(req, message, latest_modern_protocol_version)
   }
-  seen <- local_modern_http_mock(handlers = list(
-    "server/discover" = discover,
-    "initialize" = initialize
-  ))
+  seen <- local_modern_http_mock(
+    handlers = list(
+      "server/discover" = discover,
+      "initialize" = initialize
+    )
+  )
 
   mcp_transport_connect(transport)
 
@@ -1187,7 +1194,9 @@ test_that("server errors during the HTTP probe aren't taken as an older server",
       status = 503L
     )
   }
-  seen <- local_modern_http_mock(handlers = list("server/discover" = unavailable))
+  seen <- local_modern_http_mock(
+    handlers = list("server/discover" = unavailable)
+  )
 
   expect_error(mcp_transport_connect(transport), "Status: 503")
   expect_length(seen$requests, 1)
@@ -1195,17 +1204,22 @@ test_that("server errors during the HTTP probe aren't taken as an older server",
 
 test_that("empty `x-mcp-header` values and names are still sent", {
   transport <- mcp_transport_http(list(url = "https://example.test/mcp"))
-  seen <- local_modern_http_mock(tools = list(list(
-    name = "query",
-    inputSchema = list(
-      type = "object",
-      properties = list(
-        region = list(type = c("string", "null"), `x-mcp-header` = "Region")
+  seen <- local_modern_http_mock(
+    tools = list(list(
+      name = "query",
+      inputSchema = list(
+        type = "object",
+        properties = list(
+          region = list(type = c("string", "null"), `x-mcp-header` = "Region")
+        )
       )
-    )
-  )))
+    ))
+  )
   mcp_transport_connect(transport)
-  tools <- mcp_filter_header_tools(transport, mcp_request_tools_list_all(transport))
+  tools <- mcp_filter_header_tools(
+    transport,
+    mcp_request_list_all(transport, "tools/list", "tools")
+  )
   expect_length(tools, 1)
 
   mcp_request(

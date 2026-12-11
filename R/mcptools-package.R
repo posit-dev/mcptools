@@ -4,6 +4,7 @@
 
 ## usethis namespace: start
 #' @import rlang
+#' @importFrom R6 R6Class
 #' @importFrom stats setNames
 ## usethis namespace: end
 NULL

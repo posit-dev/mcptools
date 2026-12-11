@@ -1,5 +1,37 @@
 # mcptools (development version)
 
+* New `mcp_connection()` opens a connection to one MCP server (#109). The
+  connection exposes the server's info, capabilities, and instructions, and
+  has methods named after MCP requests: `$tools_list()`, `$resources_list()`,
+  `$resources_templates_list()`, `$resources_read()`, `$prompts_list()`, and
+  `$prompts_get()` return ellmer tools, content, and turns where possible, and
+  `$request()` sends any request and returns the server's reply as is. Each
+  connection is independent and closes with `$close()` or when it's garbage
+  collected. mcptools now depends on R6.
+
+* `mcp_connection()` takes `on_progress` and `on_update` callbacks, called
+  when the server reports progress on a request and when its tools, prompts,
+  or resources change. Updates arrive in the background while R is idle, from
+  a `subscriptions/listen` stream on servers using the 2026-07-28 release and
+  from the messages older servers send unprompted.
+
+* `mcp_connection()` takes an `on_elicit` callback that answers the server's
+  requests for input from the user (elicitation), in form and URL modes. It
+  answers both the requests older servers send mid-request and the "input
+  required" replies of servers on the 2026-07-28 release, which mcptools
+  retries with the answers.
+
+* `mcp_connection()` can send requests without blocking R (#130):
+  `$request_async()` and the tools from `$tools_list(async = TRUE)` return
+  promises, for use in Shiny apps and with ellmer's `$chat_async()`.
+  `$cancel()` cancels the requests still waiting for a reply, and closing a
+  connection rejects them.
+
+* `mcp_tools()` is built on `mcp_connection()`. It asks for tools only from
+  servers that advertise the tools capability, and each tool records its
+  server's name in `annotations$mcp_server`. Tools without a description
+  convert to ellmer tools with an empty one.
+
 * `mcp_tools()` and `mcp_server()` support the 2026-07-28 MCP release
   alongside earlier ones (#123). `mcp_tools()` first asks each server which
   release it speaks with `server/discover` and falls back to the `initialize`
